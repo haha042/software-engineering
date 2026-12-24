@@ -937,6 +937,9 @@ def update_ticket(ticket_id: str):
     ts = now_iso()
 
     reply_changed = bool(agent_reply and agent_reply.strip() and agent_reply.strip() != (row["agent_reply"] or "").strip())
+    # If admin posts a new reply while status is still 'open', auto-advance to 'in_progress' unless explicitly set otherwise
+    if reply_changed and status == "open" and not data.get("keep_open"):
+        status = "in_progress"
     status_changed = status != row["status"]
     mark_unread = 1 if (reply_changed or (status_changed and status in ("in_progress", "resolved"))) else row["user_unread"]
 
@@ -960,9 +963,36 @@ def update_ticket(ticket_id: str):
                 ts,
             ),
         )
-        if status == "resolved":
-            conn.execute("UPDATE sessions SET status = 'closed', updated_at = ? WHERE id = ?", (ts, row["session_id"]))
+    if status == "resolved" and row["session_id"]:
+        conn.execute("UPDATE sessions SET status = 'closed', updated_at = ? WHERE id = ?", (ts, row["session_id"]))
 
+    conn.commit()
+    updated = dict(conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone())
+    conn.close()
+    return jsonify({"ticket": updated})
+
+
+@app.route("/api/tickets/<ticket_id>/resolve", methods=["POST"])
+@login_required
+def resolve_ticket_by_owner(ticket_id: str):
+    """Allow the ticket owner (or admin) to confirm the issue is resolved/completed."""
+    user = get_current_user()
+    conn = get_db()
+    row = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+    if not row:
+        conn.close()
+        return jsonify({"error": "工单不存在"}), 404
+    if row["user_id"] != user["id"] and user["role"] != "admin":
+        conn.close()
+        return jsonify({"error": "无权操作他人工单"}), 403
+
+    ts = now_iso()
+    conn.execute(
+        "UPDATE tickets SET status = 'resolved', user_unread = 0, updated_at = ? WHERE id = ?",
+        (ts, ticket_id),
+    )
+    if row["session_id"]:
+        conn.execute("UPDATE sessions SET status = 'closed', updated_at = ? WHERE id = ?", (ts, row["session_id"]))
     conn.commit()
     updated = dict(conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone())
     conn.close()

@@ -1325,10 +1325,10 @@ async function selectTicket(tid) {
             提交用户：${escapeHtml(t.user_name)} ${t.contact ? `· 联系方式：${escapeHtml(t.contact)}` : ""} · 创建时间：${escapeHtml(t.created_at)}
           </div>
         </div>
-        <select id="agentTicketStatus" class="select-sm" style="width:120px">
+        <select id="agentTicketStatus" class="select-sm" style="width:126px" onchange="saveTicketUpdate('${t.id}')">
           <option value="open" ${t.status === "open" ? "selected" : ""}>待处理</option>
           <option value="in_progress" ${t.status === "in_progress" ? "selected" : ""}>处理中</option>
-          <option value="resolved" ${t.status === "resolved" ? "selected" : ""}>已解决</option>
+          <option value="resolved" ${t.status === "resolved" ? "selected" : ""}>已解决/已完成</option>
         </select>
       </div>
 
@@ -1358,8 +1358,9 @@ async function selectTicket(tid) {
               : `<button class="btn btn-outline" onclick="promoteTicketToFaq('${t.id}')">✨ 一键沉淀为标准 FAQ</button>`
           }
         </div>
-        <div style="display:flex;gap:8px">
-          <button class="btn btn-primary" onclick="saveTicketUpdate('${t.id}')">保存回信并通知用户</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-outline" onclick="saveTicketUpdate('${t.id}', 'in_progress')">仅保存回信（处理中）</button>
+          <button class="btn btn-primary" onclick="saveTicketUpdate('${t.id}', 'resolved')">✓ 发送回信并标记已完成</button>
         </div>
       </div>
     `;
@@ -1389,7 +1390,14 @@ async function selectTicket(tid) {
             提交时间：${escapeHtml(t.created_at)} · 最近更新：${escapeHtml(t.updated_at)}
           </div>
         </div>
-        <span class="badge ${stCls}" style="font-size:12.5px;padding:4px 12px">${stLabel}</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+          <span class="badge ${stCls}" style="font-size:12.5px;padding:4px 12px">${stLabel}</span>
+          ${
+            t.status !== "resolved"
+              ? `<button class="btn btn-primary btn-sm" onclick="resolveMyTicket('${t.id}')">✓ 确认已完成</button>`
+              : ""
+          }
+        </div>
       </div>
 
       ${replyBlock}
@@ -1443,8 +1451,21 @@ function fillQuickReply(text) {
   document.getElementById("agentReplyInput").value = text;
 }
 
-async function saveTicketUpdate(tid) {
-  const status = document.getElementById("agentTicketStatus").value;
+async function resolveMyTicket(tid) {
+  try {
+    await api(`/api/tickets/${tid}/resolve`, { method: "POST" });
+    showToast("已确认问题解决，工单已标记为已完成！", "success");
+    await refreshTicketBadge();
+    await loadTickets();
+    await selectTicket(tid);
+  } catch (e) {
+    showToast(e.message, "error");
+  }
+}
+
+async function saveTicketUpdate(tid, explicitStatus = null) {
+  const selectEl = document.getElementById("agentTicketStatus");
+  const status = explicitStatus || (selectEl ? selectEl.value : "in_progress");
   const agent_reply = document.getElementById("agentReplyInput").value.trim();
   try {
     await api(`/api/tickets/${tid}`, {
@@ -1452,7 +1473,10 @@ async function saveTicketUpdate(tid) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status, agent_reply }),
     });
-    showToast("工单状态与坐席回复已保存", "success");
+    showToast(
+      status === "resolved" ? "回信已发送，工单已标记为已完成！" : "回信与处理状态已保存并通知用户",
+      "success"
+    );
     await refreshTicketBadge();
     await loadTickets();
     await selectTicket(tid);

@@ -111,7 +111,15 @@ def run_all_tests() -> None:
 
     r = c_user.post(f"/api/tickets/{tk_id}/followup", json={"content": "谢谢老师，已收到！"})
     assert r.status_code == 200 and r.get_json()["ticket"]["status"] == "open"
-    print("[PASS] 5. User-to-Admin ticket reply, unread notification & follow-up loop")
+
+    # Admin replies without changing 'open' explicitly -> auto-advances to 'in_progress'
+    r = c_admin.patch(f'/api/tickets/{tk_id}', json={'status': 'open', 'agent_reply': '最晚本周五前提交即可。'})
+    assert r.status_code == 200 and r.get_json()["ticket"]["status"] == "in_progress"
+
+    # Submitting user can directly mark their ticket resolved/completed
+    r = c_user.post(f"/api/tickets/{tk_id}/resolve")
+    assert r.status_code == 200 and r.get_json()["ticket"]["status"] == "resolved"
+    print("[PASS] 5. User-to-Admin ticket reply, auto-advance, user resolve & follow-up loop")
 
     # 6. Chat history visibility: admin sees everyone's sessions; non-admin only sees their own
     user_sess_resp = c_user.post("/api/sessions", json={"scenario": "campus", "title": "测试同学私密会话"})

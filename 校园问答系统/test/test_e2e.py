@@ -69,6 +69,37 @@ def run_all_tests() -> None:
         assert done["hit_status"] == "hit" and len(done["citations"]) >= 1, f"Failed {q}: {done}"
     print("[PASS] 3. Dual-scenario RAG streaming & citations")
 
+    # 3b. Citation precision & topic-switch isolation regression tests
+    # Case A: Medical insurance query must cite ONLY insurance section, NOT scholarship or attendance
+    done_med = parse_sse_done(
+        c_user.post("/api/chat/stream", json={"message": "大学生医保在外面医院看病怎么报销？", "scenario": "campus"})
+    )
+    assert done_med["hit_status"] == "hit"
+    med_sections = [c["section"] for c in done_med["citations"]]
+    assert "大学生医保报销流程" in med_sections, med_sections
+    assert "奖学金与助学金申请时间" not in med_sections, f"Wrong section cited: {med_sections}"
+    assert all("考勤" not in c["title"] for c in done_med["citations"]), done_med["citations"]
+
+    # Case B: Topic switch in same session (Campus card -> Postgraduate recommendation) must NOT cite campus card!
+    done_card = parse_sse_done(
+        c_user.post("/api/chat/stream", json={"message": "校园卡丢了怎么挂失？", "scenario": "campus"})
+    )
+    sid_switch = done_card["session_id"]
+    done_baoyan = parse_sse_done(
+        c_user.post("/api/chat/stream", json={"message": "我想获得保研名额怎么办", "scenario": "campus", "session_id": sid_switch})
+    )
+    assert done_baoyan["hit_status"] == "general" and len(done_baoyan["citations"]) == 0, f"Topic bleed bug: {done_baoyan}"
+
+    # Case C: True elliptic follow-up ('补办要多少钱？') in same session SHOULD still resolve context
+    done_card2 = parse_sse_done(
+        c_user.post("/api/chat/stream", json={"message": "校园卡丢了怎么挂失？", "scenario": "campus"})
+    )
+    done_cost = parse_sse_done(
+        c_user.post("/api/chat/stream", json={"message": "补办多少钱？", "scenario": "campus", "session_id": done_card2["session_id"]})
+    )
+    assert done_cost["hit_status"] == "hit" and any("校园一卡通" in c["title"] for c in done_cost["citations"]), done_cost
+    print("[PASS] 3b. Citation accuracy & multi-turn topic-switch isolation")
+
     # 4. Hybrid fallback, strict refusal & security guardrail
     done_gen = parse_sse_done(
         c_user.post("/api/chat/stream", json={"message": "请问校园周边有哪些好吃的火锅店？", "scenario": "campus"})

@@ -192,18 +192,32 @@ def is_personal_status_query(query: str) -> bool:
 
 
 def rewrite_query_with_history(query: str, history: List[Dict]) -> str:
-    """Resolve short follow-up questions using recent user context."""
+    """
+    Resolve ONLY genuinely elliptic/anaphoric follow-up questions using the previous user turn.
+    Self-contained new-topic questions (e.g. '我想获得保研名额怎么办') must NOT inherit old topics.
+    """
     if not history:
         return query
-    referential = ["那", "它", "这个", "那个", "怎么", "多少钱", "在哪", "哪里", "时间", "多久", "需要什么", "还有", "呢"]
-    is_short = len(query.strip()) <= 18
-    has_ref = any(w in query for w in referential)
-    if is_short and has_ref:
+    q = query.strip()
+    q_clean = re.sub(r"[，。！？、,.!?\s]+", "", q)
+
+    # New independent topic starters should never be glued to previous topic
+    new_topic_starters = ("我想", "我要", "请问如何", "如何获得", "怎么申请", "怎么报名", "什么是", "介绍一下")
+    if q_clean.startswith(new_topic_starters) and len(q_clean) >= 7:
+        return query
+
+    explicit_anaphora = ("它", "这个", "那个", "上面", "刚才", "前面", "那补办", "那如果", "那怎么", "那要", "那多久", "那在哪", "那时间")
+    short_elliptic_cues = ("多少钱", "在哪领", "在哪里领", "怎么收费", "多久", "什么时候", "需要什么材料", "还有吗", "费用", "流程呢", "怎么补办", "怎么领")
+
+    has_explicit_ref = any(w in q_clean for w in explicit_anaphora)
+    is_short_elliptic = len(q_clean) <= 10 and any(w in q_clean for w in short_elliptic_cues)
+
+    if has_explicit_ref or is_short_elliptic:
         recent_users = [m["content"] for m in history if m["sender_type"] == "user"]
         if recent_users:
             prev_q = recent_users[-1].strip()
-            if prev_q and prev_q != query.strip():
-                return f"{prev_q} {query.strip()}"
+            if prev_q and prev_q != q:
+                return f"{prev_q} {q}"
     return query
 
 
@@ -335,12 +349,13 @@ def retrieve_knowledge(
     rows = conn.execute(chunk_sql, chunk_params).fetchall()
     conn.close()
 
-    # Compute IDF across chunks for BM25-like precision
+    # Compute IDF across chunks using ONLY each chunk's own heading + content
+    # (prevents parent document title from causing false positives on unrelated sections)
     doc_freq = Counter()
     parsed_chunks = []
     for row in rows:
-        full_text = f"{row['doc_title']} {row['heading']} {row['content']}"
-        tks = tokenize(full_text)
+        chunk_own_text = f"{row['heading']} {row['content']}"
+        tks = tokenize(chunk_own_text)
         parsed_chunks.append((row, tks))
         for tk in set(tks):
             doc_freq[tk] += 1
@@ -350,9 +365,10 @@ def retrieve_knowledge(
     for row, tks in parsed_chunks:
         tk_counter = Counter(tks)
         tk_set = set(tks)
-        heading_tks = set(tokenize(f"{row['doc_title']} {row['heading']}"))
+        heading_tks = set(tokenize(row["heading"] or ""))
+        doc_title_tks = set(tokenize(row["doc_title"] or ""))
 
-        # IDF-weighted match strength (sublinear saturation so long queries still score high)
+        # IDF-weighted match strength strictly grounded in this chunk's own text
         matched_idf = 0.0
         matched_bigrams = 0
         for tk in set(q_tokens):
@@ -362,17 +378,21 @@ def retrieve_knowledge(
                 if is_word:
                     matched_bigrams += 1
                 tf_factor = min(1.35, 1.0 + 0.18 * (tk_counter[tk] - 1))
-                title_boost = 1.4 if tk in heading_tks else 1.0
+                title_boost = 1.45 if tk in heading_tks else 1.0
                 matched_idf += idf * (2.2 if is_word else 0.45) * tf_factor * title_boost
 
-        # Require at least one 2+ char domain term or strong unigram overlap to avoid noise
+        # Require at least one 2+ char domain term actually inside THIS chunk
         if matched_bigrams == 0 and matched_idf < 3.0:
             continue
+
+        # Small tie-breaker bonus if parent doc title also matches (never enough to promote an unrelated section)
+        doc_title_overlap = len(q_bigrams & doc_title_tks)
+        title_tiebreak = min(0.06, doc_title_overlap * 0.025) if matched_bigrams >= 1 else 0.0
 
         bm25_sat = 1.0 - math.exp(-matched_idf / 11.5)
         cos_score = _cosine_similarity(q_counter, tk_counter)
         cov_score = _query_coverage(q_tokens, tk_set)
-        score = 0.58 * bm25_sat + 0.27 * cov_score + 0.15 * cos_score
+        score = 0.58 * bm25_sat + 0.27 * cov_score + 0.15 * cos_score + title_tiebreak
 
         # Expiration penalty
         is_expired = bool(row["expire_date"] and row["expire_date"] < today) or row["doc_status"] == "expired"
@@ -560,14 +580,22 @@ def stream_rag_response(
         }
         return
 
-    # 4. Multi-turn query rewriting & Hybrid retrieval
-    rewritten = rewrite_query_with_history(query, history)
-    results = retrieve_knowledge(rewritten, scenario=scenario, top_k=top_k)
+    # 4. Precision Retrieval: try current query standalone FIRST, only carry over history for true elliptic follow-ups
+    rewritten = query
+    results = retrieve_knowledge(query, scenario=scenario, top_k=top_k)
+
+    if not results or results[0]["score"] < threshold:
+        cand_rewritten = rewrite_query_with_history(query, history)
+        if cand_rewritten != query:
+            hist_results = retrieve_knowledge(cand_rewritten, scenario=scenario, top_k=top_k)
+            if hist_results and hist_results[0]["score"] >= threshold:
+                rewritten = cand_rewritten
+                results = hist_results
 
     # Fallback cross-scenario lookup if nothing found in current scenario
     if not results or results[0]["score"] < threshold:
         cross_results = retrieve_knowledge(rewritten, scenario="all", top_k=top_k)
-        if cross_results and cross_results[0]["score"] >= max(threshold + 0.08, 0.35):
+        if cross_results and cross_results[0]["score"] >= max(threshold + 0.08, 0.50):
             results = cross_results
 
     top_score = results[0]["score"] if results else 0.0
@@ -634,26 +662,9 @@ def stream_rag_response(
                 except Exception:
                     pass
 
-            # 5b. Offline local hybrid fallback: show closest related info + practical guidance
+            # 5b. Offline local hybrid fallback: do NOT attach low-score unrelated docs as citations
             related_block = ""
             related_cits = []
-            if results:
-                rel = results[0]
-                related_block = f"\n\n**可能相关的现有资料（{rel['title']} · {rel['section']}）**：\n{rel['content'][:220]}"
-                if len(rel["content"]) > 220:
-                    related_block += "..."
-                related_cits = [
-                    {
-                        "id": rel["id"],
-                        "source_type": rel["source_type"],
-                        "title": rel["title"],
-                        "section": rel["section"],
-                        "department": rel["department"],
-                        "score": rel["score"],
-                        "snippet": rel["content"][:240],
-                        "expired": rel.get("expired", False),
-                    }
-                ]
 
             if scenario == "campus":
                 general_advice = (
@@ -732,6 +743,23 @@ def stream_rag_response(
         conn.commit()
         conn.close()
 
+    # Strict grounded citation filter: must pass threshold AND stay close to top hit
+    min_cit_score = max(threshold, round(top_score * 0.82, 3))
+    verified_results = []
+    seen_ref = set()
+    for r in results:
+        if r["score"] < min_cit_score:
+            continue
+        key = (r["title"], r["section"])
+        if key in seen_ref:
+            continue
+        seen_ref.add(key)
+        verified_results.append(r)
+        if len(verified_results) >= 3:
+            break
+    if not verified_results:
+        verified_results = [results[0]]
+
     citations = [
         {
             "id": r["id"],
@@ -743,11 +771,10 @@ def stream_rag_response(
             "snippet": r["content"][:260] + ("..." if len(r["content"]) > 260 else ""),
             "expired": r.get("expired", False),
         }
-        for r in results
-        if r["score"] >= max(threshold * 0.8, 0.2)
-    ][:3]
+        for r in verified_results
+    ]
 
-    suggestions = suggest_followups(rewritten, scenario, results)
+    suggestions = suggest_followups(rewritten, scenario, verified_results)
 
     # 6. Try External OpenAI-Compatible LLM if enabled
     if use_llm:
@@ -756,7 +783,7 @@ def stream_rag_response(
             sys_prompt = settings.get("campus_prompt") if scenario == "campus" else settings.get("service_prompt")
             context_blocks = "\n\n".join(
                 f"[参考{i+1}] 来源：{r['title']}（{r['section']}，所属：{r['department']}）\n内容：{r['content']}"
-                for i, r in enumerate(results[:3])
+                for i, r in enumerate(verified_results)
             )
             messages_payload = [
                 {

@@ -69,6 +69,9 @@ export function createCategoryRoutes({db, now, auth, body, fail, text, tx, audit
       values.push(id);
       tx(() => {
         db.prepare(`UPDATE categories SET ${changes.join(',')} WHERE id=?`).run(...values);
+        if (fields.name !== undefined && fields.name !== current.name) {
+          db.prepare('UPDATE products SET category=? WHERE category_id=?').run(fields.name, id);
+        }
         audit(actor.id, fields.status ? `category_${fields.status}` : 'update_category', id, JSON.stringify(fields));
       });
       return send(200, {ok: true, id});

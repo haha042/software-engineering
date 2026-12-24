@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createApp} from '../src/app.js';
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 
-test('C06 收藏：认证后才可用，倒序展示，重复收藏幂等，上限 100，失效商品仍展示', async t => {
+test('C06 收藏：已登录学生（含未认证）可用，未登录/管理员拒绝，倒序展示，幂等，上限 100，失效商品仍展示', async t => {
   const app = createApp({database: ':memory:', adminPassword: 'AdminPassword123!', clock: () => Date.now()});
   // A03 起发布走分类校验：为原有步骤补上分类夹具（真实流程由管理员维护分类）。
   for (const name of ['书籍教材', '生活用品', '数码配件', '运动器材', '其他'])
@@ -44,9 +44,13 @@ test('C06 收藏：认证后才可用，倒序展示，重复收藏幂等，上�
   const a = await publish('收藏第一本');
   const b = await publish('收藏第二本');
 
-  // 1) 未认证不能收藏
-  const denied = await req(nocert, '/products/' + a + '/favorite', 'POST', {}, 403);
-  assert.match(denied.error, /认证/);
+  // 1) 未登录 401、管理员 403；未认证学生可收藏与取消（VT-01 / VT-05）
+  await req(client(), '/products/' + a + '/favorite', 'POST', {}, 401);
+  await req(admin, '/products/' + a + '/favorite', 'POST', {}, 403);
+  await req(admin, '/favorites', 'GET', undefined, 403);
+  assert.equal((await req(nocert, '/products/' + a + '/favorite', 'POST', {}, 201)).favorited, true);
+  assert.equal((await req(nocert, '/favorites')).length, 1);
+  await req(nocert, '/products/' + a + '/favorite', 'DELETE', undefined, 200);
 
   // 2) 收藏成功、重复收藏幂等、列表倒序
   assert.equal((await req(buyer, '/products/' + a + '/favorite', 'POST', {}, 201)).favorited, true);

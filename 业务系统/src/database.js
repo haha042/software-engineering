@@ -74,6 +74,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS reviews(
   UNIQUE(order_id, reviewer_id)
 )`);
 db.exec('CREATE INDEX IF NOT EXISTS reviews_order ON reviews(order_id, id)');
+db.exec('CREATE INDEX IF NOT EXISTS reviews_reviewee ON reviews(reviewee_id, id DESC)');
 // 兼容已有数据库，保留旧商品，未填写地点时由页面明确提示。
 if(!db.prepare('PRAGMA table_info(products)').all().some(c=>c.name==='delivery_location')){
  db.exec("ALTER TABLE products ADD COLUMN delivery_location TEXT NOT NULL DEFAULT ''");
@@ -103,7 +104,46 @@ if(!orderColumns.some(c=>c.name==='completed_at')){
  db.exec("UPDATE orders SET completed_at=(SELECT MAX(e.created_at) FROM events e WHERE e.order_id=orders.id AND e.action='confirm') WHERE status='completed'");
 }
 if(!orderColumns.some(c=>c.name==='reject_reason'))db.exec('ALTER TABLE orders ADD COLUMN reject_reason TEXT');
-// 账号处置：normal / limited（7 天内禁止新增交易）/ banned（30 天禁止登录）；两个到期时间用于惰性恢复。
+// 账号处置：normal / limited（7 天内禁止新增交易）/ banned（30 天禁止登录，到期需复核）。
 const accountColumns=[['status',"TEXT NOT NULL DEFAULT 'normal'"],['limited_until','INTEGER NOT NULL DEFAULT 0'],['banned_until','INTEGER NOT NULL DEFAULT 0'],['status_reason',"TEXT NOT NULL DEFAULT ''"]];
 for(const [name,definition] of accountColumns)if(!userColumns.some(c=>c.name===name))db.exec(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
+// 举报与证据表（从 reports.js 统一收口，保证 openDatabase 为唯一 schema 入口）。
+db.exec(`CREATE TABLE IF NOT EXISTS reports(
+  id INTEGER PRIMARY KEY,
+  reporter_id INTEGER NOT NULL REFERENCES users(id),
+  target_type TEXT NOT NULL,
+  target_id INTEGER NOT NULL,
+  reason_type TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  handled_by INTEGER REFERENCES users(id),
+  handled_at INTEGER,
+  result TEXT,
+  penalty TEXT
+);
+CREATE INDEX IF NOT EXISTS report_dedup ON reports(reporter_id,target_type,target_id,reason_type,created_at);
+CREATE TABLE IF NOT EXISTS report_evidences(
+  id INTEGER PRIMARY KEY,
+  report_id INTEGER NOT NULL REFERENCES reports(id),
+  uploader_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS evidence_by_report ON report_evidences(report_id,id);`);
+// 异常订单处置扩展列（从 moderation.js 统一收口）。
+const moderationColumns=[['paused_stage','TEXT'],['paused_deadline','INTEGER'],['paused_at','INTEGER'],['pause_reason',"TEXT NOT NULL DEFAULT ''"],['close_reason',"TEXT NOT NULL DEFAULT ''"]];
+for(const [name,definition] of moderationColumns)if(!orderColumns.some(c=>c.name===name))db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
+// 管理员授权历史表（从 grants.js 统一收口）。
+db.exec(`CREATE TABLE IF NOT EXISTS admin_grants(
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  granted_by INTEGER REFERENCES users(id),
+  granted_at INTEGER NOT NULL,
+  revoked_by INTEGER REFERENCES users(id),
+  revoked_at INTEGER,
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS grant_by_user ON admin_grants(user_id,granted_at);`);
 return db;}

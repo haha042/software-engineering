@@ -14,8 +14,17 @@ export async function renderAccountPage({page, user, api, e, field, heading, ava
     html=`<section class="panel auth-panel auth-card"><span class="eyebrow">CAMPUS CIRCULAR</span><h1>${registering?'开启你的校园流转':'欢迎回来'}</h1><p class="muted">${registering?'创建账号，让闲置遇见需要它的人。':'登录账号，继续你的校园好物流转。'}</p><form id="${registering?'registerform':'authform'}">${field('username','用户名','text','required minlength="4" maxlength="20" pattern="[A-Za-z0-9_]+" autocomplete="username" aria-describedby="username-help"')}<p class="field-help" id="username-help">4～20位字母、数字或下划线</p>${field('password','密码','password',`required ${registering?'minlength="8" maxlength="128" autocomplete="new-password" aria-describedby="password-help"':'autocomplete="current-password"'}`)}${registering?`<p class="field-help" id="password-help">至少8位，须包含字母和数字</p>${field('confirmPassword','确认密码','password','required autocomplete="new-password" aria-describedby="confirm-help"')}<p class="field-help" id="confirm-help">请再次输入密码</p><fieldset class="cert-choice"><legend>注册后，是否立即进行学生认证？</legend><label><input type="radio" name="certChoice" value="now" checked><span><strong>立即认证</strong><small>填写姓名和学号，提交人工审核</small></span></label><label><input type="radio" name="certChoice" value="later"><span><strong>暂时跳过</strong><small>先逛逛，发布和交易前再完成认证</small></span></label></fieldset>`:''}<button type="submit" class="primary auth-submit">${registering?'创建账号':'登录'}</button></form><div class="auth-switch">${registering?'已有账号？':'还没有账号？'} <a href="${registering?'#auth':'#register'}">${registering?'返回登录':'注册新账号'}</a></div></section>`;
   }
     if(/^users\/\d+$/.test(page)){
-      const data=await api('/users/'+Number(page.split('/')[1])),p=data.profile,name=p.nickname||p.username;
-      html=heading('个人主页')+`<section class="panel"><div class="profile-hero">${peerAvatar(p.id,name,p.avatarVersion,'avatar-large')}<div><h2>${e(name)}</h2><p class="muted">@${e(p.username)} · ${p.certified?'已认证学生':'未认证学生'}</p></div></div><p class="profile-bio">${e(p.bio||'这位同学还没有填写个人简介。')}</p><button data-page="messages">返回私信</button></section><h2>在售闲置</h2><div class="grid">${data.products.map(card).join('')||emptyState('暂时没有在售物品','这位同学目前没有公开在售的闲置。')}</div>`;
+      const [data,favs]=await Promise.all([
+        api('/users/'+Number(page.split('/')[1])),
+        user?.role==='student'?api('/favorites').catch(()=>[]):Promise.resolve([])
+      ]);
+      const favIds=new Set(favs.map(f=>f.id));
+      for(const item of data.products){item.favorited=favIds.has(item.id);item.canFavorite=user?.role==='student';}
+      const p=data.profile,name=p.nickname||p.username,rev=data.reviews||{count:0,average:null,items:[]};
+      const revHtml=rev.count
+        ? `<p><strong>★ ${rev.average}</strong> 分 · 共 ${rev.count} 条历史评价</p>${rev.items.map(r=>`<article class="review-card"><div class="row"><strong>${e(r.reviewer)}</strong><span class="badge" data-status="approved">${'★'.repeat(r.rating)}${'☆'.repeat(5-r.rating)}</span></div><p>${e(r.content)}</p>${r.reply?`<p class="muted">卖家回复：${e(r.reply)}</p>`:''}<small class="muted">${new Date(r.created_at).toLocaleDateString()}</small></article>`).join('')}`
+        : '<p class="muted">暂无历史交易评价。</p>';
+      html=heading('个人主页')+`<section class="panel"><div class="profile-hero">${peerAvatar(p.id,name,p.avatarVersion,'avatar-large')}<div><h2>${e(name)}</h2><p class="muted">@${e(p.username)} · ${p.certified?'已认证学生':'未认证学生'}${rev.count?` · ★ ${rev.average}（${rev.count}评）`:''}</p></div></div><p class="profile-bio">${e(p.bio||'这位同学还没有填写个人简介。')}</p><button data-page="messages">返回私信</button></section><section class="panel"><h2>历史评价</h2>${revHtml}</section><h2>在售闲置</h2><div class="grid">${data.products.map(card).join('')||emptyState('暂时没有在售物品','这位同学目前没有公开在售的闲置。')}</div>`;
     }
     if(page==='profile'||page==='profile-edit'){
       resetAvatarEditor();

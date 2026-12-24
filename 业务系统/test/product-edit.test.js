@@ -97,4 +97,9 @@ test('C04 编辑与驳回重提：驳回可重提、在售改动重新审核、�
   await req(admin, '/admin/products/' + ex2, 'POST', {action: 'approve'});
   const back = await req(seller, '/products/' + ex2, 'PATCH', {tradeType: 'sale', price: 0}, 400);
   assert.equal(back.error, '出售价格须大于0');
+
+  // 8) 兼容仅传旧字段 category（文本）修改分类
+  const legacyCatEdit = await req(seller, '/products/' + ex2, 'PATCH', {category: '生活用品'});
+  assert.equal(legacyCatEdit.category, '生活用品');
+  assert.equal(legacyCatEdit.category_id, app.db.prepare("SELECT id FROM categories WHERE name='生活用品'").get().id);
 });

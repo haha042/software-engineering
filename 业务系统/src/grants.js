@@ -1,14 +1,6 @@
-// 管理员授权、账号恢复与审计查询（A08）。
-// 授权记录单独建表，避免多人同时改 database.js；users 表只改 role 一列，本就不存在。
-function ensureSchema(db) {
-  db.exec(`
-CREATE TABLE IF NOT EXISTS admin_grants(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),granted_by INTEGER REFERENCES users(id),granted_at INTEGER NOT NULL,revoked_by INTEGER REFERENCES users(id),revoked_at INTEGER,note TEXT NOT NULL DEFAULT '');
-CREATE INDEX IF NOT EXISTS grant_by_user ON admin_grants(user_id,granted_at);
-`);
-}
+// 管理员授权、账号恢复与审计查询（A08）。admin_grants 表已统一收口至 src/database.js。
 
 export function createGrantRoutes({ db, now, auth, body, fail, text, tx, audit, notice, passwordHash }) {
-  ensureSchema(db);
   const adminCount = () => db.prepare("SELECT COUNT(*) n FROM users WHERE role='admin'").get().n;
   const findUser = id => db.prepare('SELECT id,username,role,failed_attempts,locked_until FROM users WHERE id=?').get(id);
 

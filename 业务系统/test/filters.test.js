@@ -71,4 +71,13 @@ test('C01 市场筛选：关键词、分类、方式、成色、价格区间可�
   assert.deepEqual(facets.categories, ['书籍教材', '数码配件', '生活用品', '运动器材']);
   assert.deepEqual(facets.conditions, ['九成新', '全新', '八成新', '六成新']);
   assert.ok(!facets.categories.includes('待审核'), '待审核商品的分类不应出现在筛选项里');
+  // 支持按 categoryId 精确筛选，且非法 categoryId 返回 400；分类改名后商品分类文本同步更新
+  const booksCat = (await req(seller, '/categories')).find(c => c.name === '书籍教材');
+  assert.deepEqual((await list('?categoryId=' + booksCat.id)).sort(), [ids[0], ids[4]].sort());
+  await req(seller, '/products?categoryId=0', 'GET', undefined, 400);
+  await req(seller, '/products?categoryId=abc', 'GET', undefined, 400);
+  await req(admin, '/admin/categories/' + booksCat.id, 'PATCH', {name: '教材教辅'});
+  assert.deepEqual((await list('?categoryId=' + booksCat.id)).sort(), [ids[0], ids[4]].sort());
+  assert.deepEqual((await list('?category=' + encodeURIComponent('教材教辅'))).sort(), [ids[0], ids[4]].sort());
+  assert.deepEqual(await list('?category=' + encodeURIComponent('书籍教材')), []);
 });

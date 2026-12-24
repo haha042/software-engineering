@@ -1,3 +1,5 @@
+let reportFilter = 'pending';
+
 export async function renderAdminPage({page, user, api, e, heading, emptyState, label, money}) {
   let html = '';
   if(page==='admin-audit'){
@@ -20,13 +22,13 @@ export async function renderAdminPage({page, user, api, e, heading, emptyState, 
       <dt>分类</dt><dd>${breakdown(products.categories)}</dd>
       <dt>交易方式</dt><dd>${breakdown(products.tradeTypes)}</dd></dl>
       <h2>订单和用户</h2>
-      <p>订单按创建时间归组。学生按注册时间归组，认证数取组内当前已认证人数。</p>
+      <p>订单按创建时间归组。学生按注册时间归组，认证数取组内当前已认证人数，封禁数与举报数取组内新增次数。</p>
       <div style="overflow-x:auto"><table>
         <thead><tr><th scope="col">起始日期</th><th scope="col">订单</th><th scope="col">订单状态</th>
-        <th scope="col">注册</th><th scope="col">认证</th><th scope="col">封禁</th></tr></thead>
+        <th scope="col">注册</th><th scope="col">认证</th><th scope="col">封禁</th><th scope="col">举报</th></tr></thead>
         <tbody>${buckets.map(row=>`<tr><th scope="row">${e(row.date)}</th>
           <td>${row.orders}</td><td>${breakdown(row.orderStatuses.map(({status,count})=>({name:status,count})))}</td>
-          <td>${row.registered}</td><td>${row.certified}</td><td>${row.banned??'暂无统计来源'}</td></tr>`).join('')}</tbody>
+          <td>${row.registered}</td><td>${row.certified}</td><td>${row.banned??'暂无统计来源'}</td><td>${row.reports??0}</td></tr>`).join('')}</tbody>
       </table></div></section>`;
   }
   if(page==='admin-users'){
@@ -35,12 +37,26 @@ export async function renderAdminPage({page, user, api, e, heading, emptyState, 
   }
   if(/^admin-users\/\d+$/.test(page)){
     const {account:a,certifications,counts}=await api('/admin/users/'+Number(page.split('/')[1]));
-    html=heading('账号详情',a.username)+`<section class="panel"><a href="#admin-users">返回账号列表</a><h2>基本资料</h2>${a.avatar?`<img class="avatar avatar-large" src="${e(a.avatar)}" alt="${e(a.username)}的头像">`:' <p>尚未设置头像</p>'}<dl><dt>账号编号</dt><dd>${a.id}</dd><dt>用户名</dt><dd>${e(a.username)}</dd><dt>昵称</dt><dd>${e(a.nickname||'未填写')}</dd><dt>简介</dt><dd>${e(a.bio||'未填写')}</dd><dt>角色</dt><dd>${a.role==='admin'?'管理员':'学生'}</dd><dt>校园认证</dt><dd>${a.certified?'已认证':'未认证'}</dd><dt>注册时间</dt><dd>${new Date(a.created_at).toLocaleString()}</dd><dt>登录状态</dt><dd>${a.locked_until>Date.now()?'登录锁定至 '+new Date(a.locked_until).toLocaleString():'未锁定'} · 连续失败 ${a.failed_attempts} 次</dd><dt>密码</dt><dd>已设置</dd><dt>业务记录</dt><dd>发布 ${counts.products} 件 · 订单 ${counts.orders} 笔</dd></dl><p class="muted">手机号、邮箱尚未采集。当前页面提供信息查看。</p></section><section class="panel"><h2>认证申请历史</h2>${certifications.map(c=>`<article class="notice"><h3>${e(c.real_name)} · ${e(c.student_no)}</h3><p>${label(c.status)} · 申请于 ${new Date(c.created_at).toLocaleString()}</p><p>审核人：${e(c.reviewer_name||'尚未审核')} ${c.reviewed_at?' · '+new Date(c.reviewed_at).toLocaleString():''}</p>${c.reason?`<p>审核理由：${e(c.reason)}</p>`:''}</article>`).join('')||'<p>暂无认证申请。</p>'}</section><section class="panel"><h2>权限与账号恢复</h2><p class="muted">授权变更立即生效；撤销、恢复与重置密码都需要填写原因，操作会写入审计留痕。</p>${a.role==='admin'?`<button data-grant="${a.id}:revoke">撤销管理员权限</button>`:`<button data-grant="${a.id}:grant">设为管理员</button>`} ${a.locked_until>Date.now()?`<button data-unlock="${a.id}">解除登录锁定</button>`:'<span class="muted">当前未处于登录锁定状态。</span>'} <button data-pwd="${a.id}">重置登录密码</button></section>`;
+    html=heading('账号详情',a.username)+`<section class="panel"><a href="#admin-users">返回账号列表</a><h2>基本资料</h2>${a.avatar?`<img class="avatar avatar-large" src="${e(a.avatar)}" alt="${e(a.username)}的头像">`:' <p>尚未设置头像</p>'}<dl><dt>账号编号</dt><dd>${a.id}</dd><dt>用户名</dt><dd>${e(a.username)}</dd><dt>昵称</dt><dd>${e(a.nickname||'未填写')}</dd><dt>简介</dt><dd>${e(a.bio||'未填写')}</dd><dt>角色</dt><dd>${a.role==='admin'?'管理员':'学生'}</dd><dt>校园认证</dt><dd>${a.certified?'已认证':'未认证'}</dd><dt>注册时间</dt><dd>${new Date(a.created_at).toLocaleString()}</dd><dt>登录状态</dt><dd>${a.locked_until>Date.now()?'登录锁定至 '+new Date(a.locked_until).toLocaleString():'未锁定'} · 连续失败 ${a.failed_attempts} 次</dd><dt>密码</dt><dd>已设置</dd><dt>业务记录</dt><dd>发布 ${counts.products} 件 · 订单 ${counts.orders} 笔</dd></dl><p class="muted">手机号、邮箱尚未采集。当前页面提供信息查看。</p></section><section class="panel"><h2>认证申请历史</h2>${certifications.map(c=>`<article class="notice"><h3>${e(c.real_name)} · ${e(c.student_no)}</h3><p>${label(c.status)} · 申请于 ${new Date(c.created_at).toLocaleString()}</p><p>审核人：${e(c.reviewer_name||'尚未审核')} ${c.reviewed_at?' · '+new Date(c.reviewed_at).toLocaleString():''}</p>${c.reason?`<p>审核理由：${e(c.reason)}</p>`:''}</article>`).join('')||'<p>暂无认证申请。</p>'}</section><section class="panel"><h2>权限与账号恢复</h2><p class="muted">授权变更立即生效；撤销、恢复与重置密码都需要填写原因，操作会写入审计留痕。</p>${a.role==='admin'?`<button data-grant="${a.id}:revoke">撤销管理员权限</button>`:`<button data-grant="${a.id}:grant">设为管理员</button> <button class="ghost" data-sanction="${a.id}:limit">限制 7 天</button> <button class="ghost" data-sanction="${a.id}:ban">封禁 30 天</button>`} ${a.locked_until>Date.now()?`<button data-unlock="${a.id}">解除登录锁定</button>`:'<span class="muted">当前未处于登录锁定状态。</span>'} <button data-pwd="${a.id}">重置登录密码</button></section>`;
   }
   if(page==='admin'){
     if(user.role!=='admin')throw Error('需要管理员权限');
-    const q=await api('/admin/queue');
-    html=`<section class="panel"><a href="#admin-users">账号管理 · 查看所有账号 →</a> · <a href="#admin-statistics">运营统计</a> · <a href="#admin-audit">审计留痕</a> · <a href="#admin-categories">分类维护 →</a></section>`+heading('人工审核工作台','请在线下核验身份后审核。审核操作在服务端验证管理员权限。')+`<section class="panel"><h2>身份审核</h2>${q.certifications.map(c=>`<div class="notice"><b>${e(c.real_name)} · ${e(c.student_no)}</b><p>${e(c.username)}</p><button data-review="certifications:${c.id}:approve">已线下核验，通过</button> <button data-review="certifications:${c.id}:reject">驳回</button></div>`).join('')||'暂无待审申请'}</section><section class="panel"><h2>商品审核</h2>${q.products.map(p=>`<div class="notice"><h3>${e(p.title)}</h3><p>${e(p.description)}</p>${p.images.map(url=>`<img src="${url}" alt="审核图片" class="review-image" loading="lazy">`).join('')}<p>${label(p.trade_type)} · ${money(p.price)}</p><button data-review="products:${p.id}:approve">通过</button> <button data-review="products:${p.id}:reject">驳回</button></div>`).join('')||'暂无待审商品'}</section>`
+    const [q,badges]=await Promise.all([api('/admin/queue'),api('/admin/badges')]);
+    const pill=n=>n>0?` <span class="unread-count" aria-label="${n} 项待处理">${n>99?'99+':n}</span>`:'';
+    html=`<section class="panel"><a href="#admin-users">账号管理 →</a> · <a href="#admin-statistics">运营统计</a> · <a href="#admin-reports">举报处理${pill(badges.reports)}</a> · <a href="#admin-sanctions">账号处罚${pill(badges.banExpired)}</a> · <a href="#admin-audit">审计留痕</a> · <a href="#admin-categories">分类维护 →</a></section>`+heading('人工审核工作台','请在线下核验身份后审核。审核操作在服务端验证管理员权限。')+`<section class="panel"><h2>身份审核${pill(q.certifications.length)}</h2>${q.certifications.map(c=>`<div class="notice"><b>${e(c.real_name)} · ${e(c.student_no)}</b><p>${e(c.username)}</p><button data-review="certifications:${c.id}:approve">已线下核验，通过</button> <button data-review="certifications:${c.id}:reject">驳回</button></div>`).join('')||'暂无待审申请'}</section><section class="panel"><h2>商品审核${pill(q.products.length)}</h2>${q.products.map(p=>`<div class="notice"><h3>${e(p.title)}</h3><p>${e(p.description)}</p>${p.images.map(url=>`<img src="${url}" alt="审核图片" class="review-image" loading="lazy">`).join('')}<p>${label(p.trade_type)} · ${money(p.price)}</p><button data-review="products:${p.id}:approve">通过</button> <button data-review="products:${p.id}:reject">驳回</button></div>`).join('')||'暂无待审商品'}</section>`
+  }
+  if(page==='admin-sanctions'){
+    if(user.role!=='admin')throw Error('需要管理员权限');
+    const rows=await api('/admin/sanctions');
+    const stateLabel=s=>s==='ban_expired'?'封禁已满期 · 待复核':s==='banned'?'封禁中（30天）':'限制中（7天）';
+    const stateAttr=s=>s==='ban_expired'?'pending':s==='banned'?'rejected':'off';
+    html=heading('账号处罚与封禁复核','限制到期自动恢复；封禁满期后需管理员复核解除（置顶显示）。')+`<section class="panel"><p><a href="#admin">返回管理工作台</a></p>${rows.length?rows.map(u=>`<article class="notice${u.pendingReview?' sanction-expired':''}"><div class="row"><h3>${e(u.username)}（#${u.id}）</h3><span class="badge" data-status="${stateAttr(u.state)}">${stateLabel(u.state)}</span></div><p class="muted">截止时间：${new Date(u.state==='limited'?u.limited_until:u.banned_until).toLocaleString()}</p><p>依据：${e(u.status_reason||'无')}</p><div class="actions"><button data-sanction="${u.id}:lift">${u.pendingReview?'复核解除':'提前解除'}</button>${u.pendingReview?` <button class="ghost" data-sanction="${u.id}:ban">继续封禁 30 天</button>`:''}</div></article>`).join(''):'<p>当前没有处于限制、封禁或待复核状态的账号。</p>'}</section>`;
+  }
+  if(page==='admin-reports'){
+    if(user.role!=='admin')throw Error('需要管理员权限');
+    const rows=await api('/admin/reports?status='+encodeURIComponent(reportFilter));
+    const tab=(k,t)=>`<button type="button" class="${reportFilter===k?'primary':'ghost'}" data-report-filter="${k}">${t}</button>`;
+    html=heading('举报处理','核实后记录处置结论并通知举报人；处置记录不可删除。')+`<section class="panel"><p><a href="#admin">返回管理工作台</a></p><div class="actions">${tab('pending','待处理')} ${tab('handled','已处理')} ${tab('all','全部')}</div>${rows.length?rows.map(r=>`<article class="notice"><div class="row"><h3>举报 #${r.id} · ${e(r.reason_type)}</h3><span class="badge" data-status="${r.status==='pending'?'pending':'approved'}">${r.status==='pending'?'待处理':'已处理'}</span></div><p class="muted">举报人：${e(r.reporter)} · 对象：${r.target_type==='product'?'商品':'用户'} #${r.target_id}${r.target?'（'+e(r.target.label)+'）':''} · 证据 ${r.evidence_count} 条 · ${new Date(r.created_at).toLocaleString()}</p><p>${e(r.reason)}</p>${r.status==='pending'?`<div class="actions"><button data-report-handle="${r.id}:uphold">判定成立</button> <button class="ghost" data-report-handle="${r.id}:dismiss">判定不成立</button></div>`:`<p class="muted">处置结论：${e(r.result||'')}</p>`}</article>`).join(''):'<p>当前筛选下没有举报记录。</p>'}</section>`;
   }
   if(page==='admin-categories'){
     if(user.role!=='admin')throw Error('需要管理员权限');
@@ -135,5 +151,31 @@ export async function applyAuditFilter({api,toast,render}){
 export async function resetAuditFilter({api,toast,render}){
   auditFilter.action='';
   auditFilter.actor='';
+  await render();
+}
+
+export async function sanctionAction(spec,{api,toast,render}){
+  const [id,action]=spec.split(':');
+  const label={limit:'限制 7 天',ban:'封禁 30 天',lift:'解除处置'}[action]||action;
+  const reason=prompt(`请输入「${label}」的依据（5～200字，将写入审计日志）`);
+  if(!reason)return;
+  await api(`/admin/users/${id}/sanction`,'POST',{action,reason:reason.trim()});
+  toast(`已执行：${label}`);
+  await render();
+}
+
+export async function handleReportAction(spec,{api,toast,render}){
+  const [id,action]=spec.split(':');
+  const verdict=action==='uphold'?'成立':'不成立';
+  const result=prompt(`请输入判定「${verdict}」的结论与依据（5～500字）`);
+  if(!result)return;
+  const notifyTarget=action==='uphold'?confirm('是否同时通知被举报方？（不会透露举报人身份）'):false;
+  await api(`/admin/reports/${id}`,'POST',{action,result:result.trim(),notifyTarget});
+  toast(`举报 #${id} 已判定${verdict}`);
+  await render();
+}
+
+export async function setReportFilter(status,{render}){
+  reportFilter=status;
   await render();
 }

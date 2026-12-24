@@ -1,7 +1,7 @@
 // 订单与履约模块。
 // 本文件的 B02～B07 行为采用「默认实现口径」，#12 商品版本/订单快照契约尚未经跨组人工确认，
 // 依据见 业务系统/docs/B02-B07_订单模块默认实现口径_待复核.md；不得据此宣称契约已冻结。
-export function createOrderRoutes({db, now, auth, body, fail, text, images, amount, tx, quota, notice, session, accountState}) {
+export function createOrderRoutes({db, now, auth, body, fail, text, images, amount, tx, quota, notice, audit, session, accountState, requireAuditReason}) {
   const event = (o, u, action, detail = '') =>
     db.prepare('INSERT INTO events(order_id,actor_id,action,detail,created_at) VALUES(?,?,?,?,?)').run(o, u, action, detail, now());
   const release = p => {
@@ -87,7 +87,7 @@ export function createOrderRoutes({db, now, auth, body, fail, text, images, amou
       return send(200, db.prepare('SELECT * FROM orders WHERE buyer_id=? OR seller_id=? ORDER BY id DESC').all(u.id, u.id).map(orderPayload));
     }
     if (path === '/api/orders' && method === 'POST') {
-      const u = auth(req, 'student'), b = await body(req);
+      const u = auth(req, 'student'), b = await body(req, 44 * 1024 * 1024);
       const key = text(b.requestKey, 8, 100);
       if (b.productVersion === undefined) {
         fail(400, '缺少商品版本，请刷新页面或更新客户端后再下单', 'PRODUCT_VERSION_REQUIRED');
@@ -193,18 +193,35 @@ export function createOrderRoutes({db, now, auth, body, fail, text, images, amou
             db.prepare("UPDATE products SET status='sold' WHERE id=?").run(o.product_id);
           }
         } else fail(400, '不支持的动作');
+        const ACTION_LABELS = {
+          accept: '卖家已接单，请安排交货',
+          reject: '卖家已拒单',
+          cancel: '买家已取消订单',
+          request_cancel: '对方发起了协商取消申请，请及时回应',
+          withdraw_cancel: '对方已撤回取消申请',
+          deny_cancel: '对方拒绝了取消申请',
+          agree_cancel: '对方已同意协商取消',
+          deliver: '卖家已登记交付记录，请核对后提交完成确认',
+          confirm: '对方已提交完成确认'
+        };
         const updated = event(o.id, u.id, action, b.reason || '').lastInsertRowid;
-        notice(u.id === o.buyer_id ? o.seller_id : o.buyer_id, 'order:'+updated, '订单状态更新：' + action);
+        notice(u.id === o.buyer_id ? o.seller_id : o.buyer_id, 'order:'+updated, `订单 #${o.id}：${ACTION_LABELS[action] || action}`);
       });
       return send(200, { ok: true });
     }
 
-    // B03：订单侧图片按订单参与者授权；非参与者、未登录一律 404，不泄露资源存在性。
+    // B03：订单侧图片按订单参与者授权；管理员可凭理由受控取证并留痕；其余一律 404。
     match = path.match(/^\/api\/order-images\/(\d+)$/);
     if (match && method === 'GET') {
-      const img = db.prepare('SELECT i.data_url,o.buyer_id,o.seller_id FROM order_images i JOIN orders o ON o.id=i.order_id WHERE i.id=?').get(+match[1]);
+      const img = db.prepare('SELECT i.order_id,i.data_url,o.buyer_id,o.seller_id FROM order_images i JOIN orders o ON o.id=i.order_id WHERE i.id=?').get(+match[1]);
       const u = session(req);
-      if (!img || !u || ![img.buyer_id, img.seller_id].includes(u.id) || accountState(u)==='banned') fail(404, '图片不存在或不可见');
+      if (!img || !u) fail(404, '图片不存在或不可见');
+      if (u.role === 'admin' && requireAuditReason) {
+        const reason = requireAuditReason(url);
+        audit(u.id, 'read_order_image', +match[1], `order=${img.order_id} reason=${reason}`);
+      } else if (![img.buyer_id, img.seller_id].includes(u.id) || ['banned', 'ban_expired'].includes(accountState(u))) {
+        fail(404, '图片不存在或不可见');
+      }
       const [prefix, data] = img.data_url.split(',');
       res.writeHead(200, { 'Content-Type': prefix.includes('png') ? 'image/png' : 'image/jpeg', 'Cache-Control': 'private, no-store' });
       return res.end(Buffer.from(data, 'base64'));
@@ -247,6 +264,11 @@ export function createOrderRoutes({db, now, auth, body, fail, text, images, amou
     if (path === '/api/notifications' && method === 'GET') {
       const u = auth(req);
       return send(200, db.prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY id DESC').all(u.id));
+    }
+    if (path === '/api/notifications/read-all' && method === 'POST') {
+      const u = auth(req);
+      const updated = Number(db.prepare('UPDATE notifications SET read_at=? WHERE user_id=? AND read_at IS NULL').run(now(), u.id).changes || 0);
+      return send(200, { ok: true, updated });
     }
     match = path.match(/^\/api\/notifications\/(\d+)\/read$/);
     if (match && method === 'POST') {

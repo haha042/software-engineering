@@ -42,7 +42,7 @@ test('账号处置：7 天限制、30 天封禁、到期恢复与存量履约',a
  await req(seller,'/products','POST',{title:'恢复后可以发布',categoryId,condition:'九成新',description:'限制到期后恢复发布权限',tradeType:'sale',price:10,deliveryLocation:'北校区图书馆正门',images:[png]},201);
  assert.equal((await req(admin,'/admin/sanctions')).length,0);
 
- // 30 天封禁：立即踢下线、拒绝登录，到期后恢复。
+ // 30 天封禁：立即踢下线、拒绝登录；到期后不自动解禁，需管理员复核解除（VT-34）。
  const banned=await req(admin,'/admin/users/'+buyerId+'/sanction','POST',{action:'ban',reason:'发布虚假信息并辱骂他人'});
  assert.equal(banned.state,'banned');assert.equal(banned.until,time+30*DAY);
  assert.equal((await req(buyer,'/me','GET')).user,null);
@@ -50,6 +50,15 @@ test('账号处置：7 天限制、30 天封禁、到期恢复与存量履约',a
  await req(admin,'/admin/users/'+buyerId+'/sanction','POST',{action:'ban',reason:'重复封禁应被拒绝'},409);
  time+=30*DAY+1000;
  await req(admin,'/login','POST',{username:'admin',password:'AdminPassword123!'});
+ const expiredLogin=await req(buyer,'/login','POST',{username:'buyer',password:'Password123'},403);
+ assert.match(expiredLogin.error,/复核/);
+ const pendingList=await req(admin,'/admin/sanctions');
+ assert.equal(pendingList.length,1);
+ assert.equal(pendingList[0].state,'ban_expired');
+ assert.equal(pendingList[0].pendingReview,true);
+ const unbanned=await req(admin,'/admin/users/'+buyerId+'/sanction','POST',{action:'lift',reason:'封禁满期，管理员复核通过解除'});
+ assert.equal(unbanned.state,'normal');
+ assert.equal((await req(admin,'/admin/sanctions')).length,0);
  await req(buyer,'/login','POST',{username:'buyer',password:'Password123'});
  await req(buyer,'/orders');
 

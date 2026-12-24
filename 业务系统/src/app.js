@@ -9,7 +9,7 @@ import {createCategoryRoutes} from './categories.js';
 import {createOrderRoutes} from './orders.js';
 import {createConversationRoutes} from './conversations.js';
 import {createGrantRoutes} from './grants.js';
-import {createSanctionRoutes} from './sanctions.js';
+import {createSanctionRoutes, SANCTION_POLICIES} from './sanctions.js';
 import {createReportRoutes} from './reports.js';
 import {createModerationRoutes} from './moderation.js';
 import {createAdminConversationRoutes} from './admin-conversations.js';
@@ -49,35 +49,89 @@ export function createApp({database='data/campus.sqlite',adminPassword,clock=Dat
  }
  const tx=fn=>{
   const result=transaction(fn);
-  flushNotifications();
+  server.requestTimeout=30_000;server.headersTimeout=10_000;
+ flushNotifications();
   return result;
  };
  const quota=u=>db.prepare("SELECT COUNT(*) n FROM products WHERE owner_id=? AND status IN ('pending','live')").get(u).n;
- async function body(req){
+ async function body(req, maxBytes = 256 * 1024){
   const chunks=[];let size=0;
-  for await(const chunk of req){size+=chunk.length;if(size>44*1024*1024)fail(413,'请求内容过大');chunks.push(chunk);}
+  for await(const chunk of req){size+=chunk.length;if(size>maxBytes)fail(413,'请求内容过大');chunks.push(chunk);}
   let data;
   try{data=JSON.parse(Buffer.concat(chunks).toString()||'{}');}catch{fail(400,'JSON格式错误');}
   if(data===null||typeof data!=='object'||Array.isArray(data))fail(400,'请求内容必须为JSON对象');
   return data;
  }
  const session=req=>{const cookie=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('campus_session='));if(!cookie)return null;return db.prepare('SELECT s.csrf,s.token_hash,u.id,u.username,u.role,u.certified,u.avatar,u.status,u.limited_until,u.banned_until,u.status_reason FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?').get(hash(cookie.slice(15)),now())};
- // 处置状态按到期时间惰性恢复：查到已过期就顺手清掉，避免后台定时任务成为唯一恢复路径。
- function accountState(u){const t=now();if(u.status==='banned'&&u.banned_until>t)return 'banned';if(u.status==='limited'&&u.limited_until>t)return 'limited';if(u.status!=='normal'){db.prepare("UPDATE users SET status='normal',limited_until=0,banned_until=0 WHERE id=?").run(u.id);u.status='normal'}return 'normal'}
- function auth(req,role){const u=session(req);if(!u)fail(401,'请先登录');const state=accountState(u);if(state==='banned'){db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);fail(403,'账号已被封禁，无法登录使用')}if(role==='admin'&&u.role!=='admin')fail(403,'需要管理员权限');if(role==='member'&&!u.certified)fail(403,'需要已认证学生身份');if(role==='student'){if(u.role!=='student'||!u.certified)fail(403,'需要已认证学生身份');if(state==='limited')fail(403,'账号处于限制期，暂停新增交易')}if(!['GET','HEAD'].includes(req.method)&&req.headers['x-csrf-token']!==u.csrf)fail(403,'请求校验失败，请刷新登录');return u}
+ // 处置状态按 SANCTION_POLICIES 统一判定：autoLift 为 true 时到期自动恢复，否则保持拦截待复核。
+ function accountState(u){
+  const policy=SANCTION_POLICIES[u.status];
+  if(!policy)return 'normal';
+  if(Number(u[policy.untilColumn]||0)>now())return u.status;
+  if(policy.autoLift){
+   db.prepare("UPDATE users SET status='normal',limited_until=0,banned_until=0,status_reason='' WHERE id=?").run(u.id);
+   u.status='normal';u.limited_until=0;u.banned_until=0;
+   return 'normal';
+  }
+  return policy.expiredState;
+ }
+ // 集中式权限策略表：后续新增接口直接复用策略键，避免在路由里散写角色判断。
+ const AUTH_POLICIES={
+  any:()=>{},
+  admin:u=>{if(u.role!=='admin')fail(403,'需要管理员权限');},
+  member:u=>{if(!u.certified)fail(403,'需要已认证学生身份');},
+  student_account:u=>{if(u.role!=='student')fail(403,'仅限学生账号操作');},
+  student:(u,state)=>{if(u.role!=='student'||!u.certified)fail(403,'需要已认证学生身份');if(state==='limited')fail(403,'账号处于限制期，暂停新增交易');},
+ };
+ function auth(req,role='any'){
+  const u=session(req);if(!u)fail(401,'请先登录');
+  const state=accountState(u);
+  if(state==='banned'||state==='ban_expired'){db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);fail(403,state==='ban_expired'?'账号封禁已满期，待管理员复核后方可登录':'账号已被封禁，无法登录使用');}
+  const check=AUTH_POLICIES[role];if(!check)fail(500,'未知权限策略');
+  check(u,state);
+  if(!['GET','HEAD'].includes(req.method)&&req.headers['x-csrf-token']!==u.csrf)fail(403,'请求校验失败，请刷新登录');
+  return u;
+ }
+ const notifyAdmins=(eventKey,message)=>{
+  for(const a of db.prepare("SELECT id FROM users WHERE role='admin'").all())notice(a.id,eventKey,message);
+ };
+ const requireAuditReason=url=>{
+  const reason=(url.searchParams.get('reason')||'').trim();
+  if(reason.length<4||reason.length>200)fail(400,'查阅理由须为4～200字符');
+  return reason;
+ };
+ const maskName=s=>!s?'匿名':s.length<=2?s[0]+'*':s.slice(0,2)+'***'+s.slice(-1);
+ const sellerInfo=ownerId=>{
+  const p=db.prepare('SELECT id,username,nickname,bio,certified,avatar,role FROM users WHERE id=?').get(ownerId);
+  if(!p)return null;
+  const completedCount=db.prepare("SELECT COUNT(*) n FROM orders WHERE seller_id=? AND status='completed'").get(p.id).n;
+  const revRows=db.prepare(`SELECT r.rating,r.content,r.reply,r.created_at,u.username,u.nickname,pr.title product_title
+   FROM reviews r JOIN users u ON u.id=r.reviewer_id JOIN orders o ON o.id=r.order_id LEFT JOIN products pr ON pr.id=o.product_id
+   WHERE r.reviewee_id=? ORDER BY r.id DESC`).all(p.id);
+  const reviews={
+   count:revRows.length,
+   average:revRows.length?Math.round(revRows.reduce((s,r)=>s+r.rating,0)/revRows.length*10)/10:null,
+   items:revRows.map(r=>({rating:r.rating,content:r.content,reply:r.reply,created_at:r.created_at,product_title:r.product_title||'',reviewer:maskName(r.nickname||r.username)}))
+  };
+  return {
+   profile:{id:p.id,username:p.username,nickname:p.nickname||'',bio:p.bio||'',certified:!!p.certified,avatarVersion:p.avatar?hash(p.avatar).slice(0,16):null},
+   completedCount,
+   reviews
+  };
+ };
  const publicProduct=p=>({...p,images:db.prepare('SELECT id FROM product_images WHERE product_id=?').all(p.id).map(x=>`/api/images/${x.id}`)});
  const shared = {db, now, auth, body, fail, text};
- const {handleOrderRequest, expire} = createOrderRoutes({...shared, session, images, amount, tx, quota, notice, accountState});
+ const {handleOrderRequest, expire} = createOrderRoutes({...shared, session, images, amount, tx, quota, notice, audit, accountState, requireAuditReason});
  const routes = [
-  createAccountRoutes({...shared, session, images, hash, passwordHash, verify, randomBytes, publicProduct}),
+  createAccountRoutes({...shared, session, images, hash, passwordHash, verify, randomBytes, publicProduct, accountState, tx, notifyAdmins, sellerInfo}),
   createConversationRoutes({...shared, hash}),
-  createProductRoutes({...shared, session, images, amount, tx, quota, publicProduct}),
+  createProductRoutes({...shared, session, images, amount, tx, quota, publicProduct, notifyAdmins, sellerInfo}),
   createCategoryRoutes({...shared, tx, audit}),
   createAdminRoutes({...shared, tx, audit, notice, publicProduct}),
   createGrantRoutes({...shared, tx, audit, notice, passwordHash}),
-  createAdminConversationRoutes({...shared, audit}),
+  createAdminConversationRoutes({...shared, audit, requireAuditReason}),
   createSanctionRoutes({...shared, tx, audit, notice}),
-  createReportRoutes({...shared, tx, audit, notice}),
+  createReportRoutes({...shared, tx, audit, notice, notifyAdmins}),
   createModerationRoutes({...shared, tx, audit, notice, accountState}),
   handleOrderRequest,
  ];
@@ -91,6 +145,7 @@ export function createApp({database='data/campus.sqlite',adminPassword,clock=Dat
   }
   fail(404,'接口不存在');
  }catch(e){if(e instanceof Failure)return send(e.status,{error:e.message,...(e.code?{code:e.code}:{})});console.error(e);send(500,{error:'服务异常，操作未完成'})}});
+ server.requestTimeout=30_000;server.headersTimeout=10_000;
  flushNotifications();
  const interval=setInterval(()=>{try{expire()}catch(e){console.error('timeout job failed',e)}},60000);interval.unref();server.on('close',()=>{clearInterval(interval);db.close()});return {server,db,expire};
 }

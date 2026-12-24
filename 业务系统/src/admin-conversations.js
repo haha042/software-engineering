@@ -1,12 +1,11 @@
 // 管理员会话取证（BR-23）：只读、必填理由、每次调用都留痕，不提供导出与批量下载。
 // 只返回消息文本与参与人用户名，不含手机号、学号等与争议处置无关的信息。
-export function createAdminConversationRoutes({ db, auth, fail, audit }) {
+export function createAdminConversationRoutes({ db, auth, fail, audit, requireAuditReason }) {
   return async function handleAdminConversationRequest(req, url, send) {
     const match = url.pathname.match(/^\/api\/admin\/conversations\/(\d+)$/);
     if (!match || req.method !== 'GET') return;
     const actor = auth(req, 'admin');
-    const reason = (url.searchParams.get('reason') || '').trim();
-    if (reason.length < 4 || reason.length > 200) fail(400, '查阅理由须为4～200字符');
+    const reason = requireAuditReason(url);
     const id = Number(match[1]);
     const before = url.searchParams.get('before');
     const boundary = before === null ? null : Number(before);

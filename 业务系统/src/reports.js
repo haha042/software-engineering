@@ -1,18 +1,11 @@
 const REASON_TYPES = ['虚假信息', '违禁品', '人身攻击', '欺诈', '其他'];
 const TARGET_TYPES = ['product', 'user'];
+const ACTIVE_ORDER_STAGES = { pending: '待卖家接单', delivery: '待交付', confirmation: '待双方确认' };
 // 同一举报人在 7 天内对同一对象的同一原因只保留一条举报，后续证据并入原记录。
 const MERGE_WINDOW = 7 * 24 * 60 * 60 * 1000;
 const MAX_EVIDENCE = 6;
 
-// 举报表由本模块自己建，避免与其它模块同时改 database.js 时产生冲突。
-function ensureSchema(db) {
-  db.exec(`
-CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY,reporter_id INTEGER NOT NULL REFERENCES users(id),target_type TEXT NOT NULL,target_id INTEGER NOT NULL,reason_type TEXT NOT NULL,reason TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at INTEGER NOT NULL,handled_by INTEGER REFERENCES users(id),handled_at INTEGER,result TEXT,penalty TEXT);
-CREATE INDEX IF NOT EXISTS report_dedup ON reports(reporter_id,target_type,target_id,reason_type,created_at);
-CREATE TABLE IF NOT EXISTS report_evidences(id INTEGER PRIMARY KEY,report_id INTEGER NOT NULL REFERENCES reports(id),uploader_id INTEGER NOT NULL REFERENCES users(id),kind TEXT NOT NULL,content TEXT NOT NULL,created_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS evidence_by_report ON report_evidences(report_id,id);
-`);
-}
+// reports / report_evidences 表已统一收口至 src/database.js。
 
 // 证据支持纯文本与图片（data URL）；图片同时校验声明类型、内容魔数与大小。
 function evidence(list, fail, text) {
@@ -37,8 +30,7 @@ function evidence(list, fail, text) {
   });
 }
 
-export function createReportRoutes({ db, now, auth, body, fail, text, tx, audit, notice }) {
-  ensureSchema(db);
+export function createReportRoutes({ db, now, auth, body, fail, text, tx, audit, notice, notifyAdmins }) {
   const count = id => db.prepare('SELECT COUNT(*) n FROM report_evidences WHERE report_id=?').get(id).n;
   const saveEvidence = (reportId, userId, items) => {
     for (const item of items) db.prepare('INSERT INTO report_evidences(report_id,uploader_id,kind,content,created_at) VALUES(?,?,?,?,?)').run(reportId, userId, item.kind, item.content, now());
@@ -52,20 +44,37 @@ export function createReportRoutes({ db, now, auth, body, fail, text, tx, audit,
     const path = url.pathname;
     const method = req.method;
 
-    // 提交举报：未认证用户也可以举报，因此只要求登录。
+    // 提交举报：支持交易前（在售商品）及交易过程中（进行中订单关联举报，保障买家利益），禁止越权举报他人草稿/待审商品。
     if (path === '/api/reports' && method === 'POST') {
       const u = auth(req);
-      const b = await body(req);
+      const b = await body(req, 18 * 1024 * 1024);
       if (!TARGET_TYPES.includes(b.targetType)) fail(400, '举报对象类型须为商品或用户');
       const targetId = Number(b.targetId);
       if (!Number.isInteger(targetId) || targetId < 1) fail(400, '举报对象不存在');
       if (!REASON_TYPES.includes(b.reasonType)) fail(400, `举报原因须为${REASON_TYPES.join('、')}之一`);
-      const reason = text(b.reason, 5, 500);
+      let reason = text(b.reason, 5, 500);
       const items = evidence(b.evidence, fail, text);
+      let activeOrder = null;
+      if (b.orderId !== undefined && b.orderId !== null && b.orderId !== '') {
+        const orderId = Number(b.orderId);
+        if (!Number.isInteger(orderId) || orderId < 1) fail(400, '订单编号无效');
+        const o = db.prepare('SELECT id,product_id,buyer_id,seller_id,status FROM orders WHERE id=?').get(orderId);
+        if (!o || ![o.buyer_id, o.seller_id].includes(u.id)) fail(403, '无权举报该订单');
+        if (!ACTIVE_ORDER_STAGES[o.status]) fail(409, '仅支持在交易进行中通过订单发起举报');
+        const expectedTarget = b.targetType === 'product' ? o.product_id : (u.id === o.buyer_id ? o.seller_id : o.buyer_id);
+        if (targetId !== expectedTarget) fail(400, '举报对象与订单不匹配');
+        activeOrder = o;
+        const prefix = `[订单 #${o.id} · ${ACTIVE_ORDER_STAGES[o.status]}] `;
+        if (!reason.startsWith(prefix)) reason = (prefix + reason).slice(0, 500);
+      }
       if (b.targetType === 'product') {
-        const p = db.prepare('SELECT id,owner_id FROM products WHERE id=?').get(targetId);
+        const p = db.prepare('SELECT id,owner_id,status FROM products WHERE id=?').get(targetId);
         if (!p) fail(404, '举报对象不存在');
         if (p.owner_id === u.id) fail(400, '不能举报自己的商品');
+        const participant = activeOrder || db.prepare('SELECT id FROM orders WHERE product_id=? AND (buyer_id=? OR seller_id=?)').get(p.id, u.id, u.id);
+        if (p.status !== 'live' && !(participant && ['reserved', 'sold', 'off', 'violation'].includes(p.status))) {
+          fail(404, '举报对象不存在');
+        }
       } else {
         const t = db.prepare('SELECT id FROM users WHERE id=?').get(targetId);
         if (!t) fail(404, '举报对象不存在');
@@ -75,6 +84,7 @@ export function createReportRoutes({ db, now, auth, body, fail, text, tx, audit,
       const existing = db.prepare(`SELECT id,status FROM reports WHERE reporter_id=? AND target_type=? AND target_id=? AND reason_type=? AND created_at>=? ORDER BY id DESC LIMIT 1`).get(u.id, b.targetType, targetId, b.reasonType, now() - MERGE_WINDOW);
       if (existing) {
         if (existing.status !== 'pending') fail(409, '该对象的同一举报已处理，如需补充请通过客服反馈');
+        if (count(existing.id) + items.length > MAX_EVIDENCE) fail(409, `每条举报最多${MAX_EVIDENCE}条证据`);
         tx(() => saveEvidence(existing.id, u.id, items));
         return send(200, { id: existing.id, merged: true, evidenceCount: count(existing.id) });
       }
@@ -82,6 +92,7 @@ export function createReportRoutes({ db, now, auth, body, fail, text, tx, audit,
         const r = db.prepare('INSERT INTO reports(reporter_id,target_type,target_id,reason_type,reason,status,created_at) VALUES(?,?,?,?,?,?,?)').run(u.id, b.targetType, targetId, b.reasonType, reason, 'pending', now());
         const id = Number(r.lastInsertRowid);
         saveEvidence(id, u.id, items);
+        if (notifyAdmins) notifyAdmins(`report-new:${id}`, `收到新的举报 #${id}（${b.reasonType}），请前往举报处理查看。`);
         return id;
       });
       return send(201, { id, merged: false, status: 'pending', evidenceCount: count(id) });
@@ -91,7 +102,7 @@ export function createReportRoutes({ db, now, auth, body, fail, text, tx, audit,
     let match = path.match(/^\/api\/reports\/(\d+)\/evidence$/);
     if (match && method === 'POST') {
       const u = auth(req);
-      const b = await body(req);
+      const b = await body(req, 18 * 1024 * 1024);
       const report = db.prepare('SELECT * FROM reports WHERE id=?').get(Number(match[1]));
       if (!report) fail(404, '举报不存在');
       if (report.reporter_id !== u.id) fail(403, '只能为自己的举报补充证据');

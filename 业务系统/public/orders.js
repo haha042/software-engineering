@@ -4,6 +4,7 @@ const eventNames = {
   agree_cancel: '同意取消', deliver: '记录交付', confirm: '提交本人确认', timeout: '超时关闭'
 };
 const REVIEW_WINDOW = 14 * 24 * 60 * 60 * 1000;
+const STAR_TEXTS = {1: '1 星 · 很不满意', 2: '2 星 · 不太满意', 3: '3 星 · 一般', 4: '4 星 · 比较满意', 5: '5 星 · 非常满意'};
 const CANCEL_RESULTS = {pending: '待回应', agreed: '已同意', denied: '已拒绝', withdrawn: '已撤回'};
 
 function orderBtn(o, a, t) {
@@ -44,12 +45,19 @@ async function detailExtras(o, {api, user, e}) {
     parts.push(`<div class="delivery-location"><strong>取消申请记录（编号 / 时间 / 操作者）</strong>${rows}</div>`);
   }
 
+  if (['pending', 'delivery', 'confirmation'].includes(o.status)) {
+    const peerId = user.id === o.buyer_id ? o.seller_id : o.buyer_id;
+    const isBuyer = user.id === o.buyer_id;
+    parts.push(`<details class="report-box in-trade-report"><summary>交易中遇到问题？立即举报（保障${isBuyer ? '买家' : '交易'}权益）</summary><p class="muted">确认完成前若发现虚假描述、欺诈或违约风险，可随时举报并由管理员介入核查。</p><form id="orderreportform" data-order-id="${o.id}" data-product-id="${o.product_id}" data-peer-id="${peerId}"><div class="field"><label for="orderReportTarget">举报对象</label><select id="orderReportTarget" name="targetType"><option value="product">本次交易商品（${e(o.snapshot.title)}）</option><option value="user">${isBuyer ? '卖家账号' : '买家账号'}</option></select></div><div class="field"><label for="orderReportType">举报原因</label><select id="orderReportType" name="reasonType"><option value="虚假信息">虚假信息</option><option value="欺诈">欺诈</option><option value="违禁品">违禁品</option><option value="人身攻击">人身攻击</option><option value="其他">其他</option></select></div><div class="field"><label for="orderReportReason">情况说明（5～500字）</label><textarea id="orderReportReason" name="reason" minlength="5" maxlength="500" required placeholder="请描述交易中遇到的问题，便于管理员及时介入"></textarea></div><button type="submit" class="ghost">提交交易中举报</button></form></details>`);
+  }
+
   if (o.status === 'completed') {
     const reviews = o.reviews || [];
     const cards = reviews.map(r => `<section class="panel review-card"><div class="row"><strong>${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</strong><span class="muted">${new Date(r.created_at).toLocaleString()}</span></div><p>${e(r.content)}</p>${r.reply ? `<p class="muted">对方回复：${e(r.reply)}</p>` : r.reviewee_id === user.id ? `<button data-order-reply="${o.id}:${r.id}">回复一次</button>` : ''}</section>`).join('');
     const mine = reviews.some(r => r.reviewer_id === user.id);
     const within = o.completed_at && Date.now() - o.completed_at <= REVIEW_WINDOW;
-    parts.push(`<div class="delivery-location"><strong>交易评价</strong>${cards || '<p class="muted">暂无评价</p>'}${!mine && within ? `<div class="actions"><button data-order-review="${o.id}">评价对方</button></div>` : !mine ? '<p class="muted">已完成超过14天，不能再评价。</p>' : ''}</div>`);
+    const reviewForm = `<form id="orderreviewform" class="review-form" data-order-id="${o.id}"><div class="field"><label>点击星星评分</label><input type="hidden" name="rating" value="5"><div class="star-picker" role="radiogroup" aria-label="选择评分（1到5星）">${[1, 2, 3, 4, 5].map(n => `<button type="button" class="star-btn is-active" data-star="${n}" role="radio" aria-checked="${n === 5 ? 'true' : 'false'}" aria-label="${n} 星">★</button>`).join('')}<span class="star-label muted">${STAR_TEXTS[5]}</span></div></div><div class="field"><label for="orderReviewContent">评价内容（1～500字，提交后不可修改或删除）</label><textarea id="orderReviewContent" name="content" minlength="1" maxlength="500" required placeholder="写下你的真实交易体验，例如物品成色、沟通与交货体验"></textarea></div><button type="submit" class="primary">提交评价</button></form>`;
+    parts.push(`<div class="delivery-location"><strong>交易评价</strong>${cards || '<p class="muted">暂无评价</p>'}${!mine && within ? reviewForm : !mine ? '<p class="muted">已完成超过14天，不能再评价。</p>' : ''}</div>`);
   }
   return parts.join('');
 }
@@ -58,7 +66,9 @@ export async function renderOrderPage({page, user, api, e, heading, emptyState, 
   let html = '';
   if (page === 'notifications') {
     const ns = await api('/notifications');
-    html = heading('站内通知') + `<section class="panel">${ns.map(n => `<div class="notice row"><div>${e(n.message)}<p class="muted">${new Date(n.created_at).toLocaleString()}</p></div><button data-read="${n.id}">${n.read_at ? '已读' : '标记已读'}</button></div>`).join('') || '暂无通知。'}</section>`;
+    const unreadCount = ns.filter(n => !n.read_at).length;
+    const toolbar = unreadCount ? `<div class="fav-toolbar"><span class="muted">共有 ${unreadCount} 条未读通知</span><button type="button" class="ghost" data-action="read-all-notifications">全部标为已读</button></div>` : '';
+    html = heading('站内通知') + toolbar + `<section class="panel">${ns.map(n => `<div class="notice row${n.read_at ? '' : ' notice-unread'}"><div>${n.read_at ? '' : '<span class="badge" data-status="pending">未读</span> '}${e(n.message)}<p class="muted">${new Date(n.created_at).toLocaleString()}</p></div><button class="ghost" data-read="${n.id}" ${n.read_at ? 'disabled' : ''}>${n.read_at ? '已读' : '标记已读'}</button></div>`).join('') || '暂无通知。'}</section>`;
   }
   if (page === 'orders' || /^orders\/\d+$/.test(page)) {
     const orders = await api('/orders');
@@ -78,6 +88,25 @@ export async function renderOrderPage({page, user, api, e, heading, emptyState, 
 export async function readNotification(id, {api, render}) {
   await api('/notifications/' + id + '/read', 'POST');
   return render();
+}
+
+export async function readAllNotifications({api, toast, render}) {
+  const r = await api('/notifications/read-all', 'POST');
+  toast(r.updated ? `已将 ${r.updated} 条通知标为已读` : '当前没有未读通知');
+  return render();
+}
+
+export async function submitOrderReport({form, api, toast}) {
+  const orderId = Number(form.dataset.orderId);
+  const targetType = form.elements.targetType.value;
+  const targetId = Number(targetType === 'product' ? form.dataset.productId : form.dataset.peerId);
+  const reasonType = form.elements.reasonType.value;
+  const reason = form.elements.reason.value.trim();
+  const r = await api('/reports', 'POST', {targetType, targetId, orderId, reasonType, reason});
+  form.reset();
+  const box = form.closest('details');
+  if (box) box.open = false;
+  toast(r.merged ? '已并入你 7 天内的同原因举报' : '交易中举报已提交，管理员将尽快介入核查');
 }
 
 export async function updateOrder(order, {api, toast, render}) {
@@ -201,13 +230,36 @@ export async function placeOrder({$, api, files, toast, navigate, render, user, 
   }
 }
 
-export async function submitOrderReview(id, {api, toast, render}) {
-  const raw = prompt('评分（1～5 星，提交后不可修改或删除）');
-  if (raw === null) return;
-  const rating = Number(raw);
-  if (!Number.isInteger(rating) || rating < 1 || rating > 5) { toast('评分须为 1～5 的整数', 'error'); return; }
-  const content = prompt('评价内容（必填）');
-  if (!content || !content.trim()) { toast('评价内容不能为空', 'error'); return; }
+export function selectStar(button) {
+  const n = Number(button.dataset.star);
+  const picker = button.closest('.star-picker');
+  const form = button.closest('form');
+  if (!picker || !form || !Number.isInteger(n) || n < 1 || n > 5) return;
+  form.elements.rating.value = String(n);
+  picker.querySelectorAll('.star-btn').forEach(btn => {
+    const val = Number(btn.dataset.star);
+    btn.classList.toggle('is-active', val <= n);
+    btn.setAttribute('aria-checked', val === n ? 'true' : 'false');
+  });
+  const label = picker.querySelector('.star-label');
+  if (label) label.textContent = STAR_TEXTS[n] || `${n} 星`;
+}
+
+export async function submitOrderReview(target, {api, toast, render}) {
+  const isForm = target && typeof target === 'object' && target.dataset;
+  const id = isForm ? target.dataset.orderId : target;
+  let rating, content;
+  if (isForm) {
+    rating = Number(target.elements.rating.value);
+    content = target.elements.content.value.trim();
+  } else {
+    const raw = prompt('评分（1～5 星，提交后不可修改或删除）');
+    if (raw === null) return;
+    rating = Number(raw);
+    content = (prompt('评价内容（必填）') || '').trim();
+  }
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) { toast('请选择 1～5 星评分', 'error'); return; }
+  if (!content) { toast('评价内容不能为空', 'error'); return; }
   await api('/orders/' + id + '/reviews', 'POST', {rating, content});
   toast('评价已提交');
   return render();

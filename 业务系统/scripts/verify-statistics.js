@@ -71,7 +71,7 @@ try {
       assert.ok(latest.orderStatuses.every(row=>row.count===(daily?1:50)));
       assert.equal(latest.registered,2);
       assert.equal(latest.certified,1);
-      assert.equal(latest.banned,null);
+      assert.equal(latest.banned,0);
       assert.equal(data.buckets.at(-2).registered,daily?0:97);
     }])
   ];

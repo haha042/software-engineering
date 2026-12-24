@@ -42,6 +42,9 @@ test('举报提交与追加证据：合并、越权与已处理约束',async t=>
  await req(other,'/reports/'+first.id+'/evidence','POST',{evidence:[{type:'text',content:'路人补充'}]},403);
  const appended=await req(reporter,'/reports/'+first.id+'/evidence','POST',{evidence:[{type:'text',content:'追加一条'}]},201);
  assert.equal(appended.evidenceCount,4);
+ // 7 天内合并提交同样受总证据上限（6 条）约束。
+ await req(reporter,'/reports','POST',{targetType:'product',targetId:created.id,reasonType:'虚假信息',reason:'尝试通过合并超额提交证据',evidence:Array.from({length:3},()=>({type:'text',content:'超额证据'}))},409);
+ assert.equal(app.db.prepare('SELECT COUNT(*) n FROM report_evidences WHERE report_id=?').get(first.id).n,4);
  app.db.prepare("UPDATE reports SET status='handled',result='成立',handled_at=? WHERE id=?").run(time,first.id);
  await req(reporter,'/reports/'+first.id+'/evidence','POST',{evidence:[{type:'text',content:'已处理后再补充'}]},409);
 

@@ -22,10 +22,17 @@ export function scheduleBackups(db, directory, clock = Date.now) {
       const temporary = join(directory, randomUUID() + '.partial');
       try {
         await backup(db, temporary);
+        const target = join(directory, name);
         try {
-          await link(temporary, join(directory, name));
+          await link(temporary, target);
         } catch (error) {
-          if (error.code !== 'EEXIST') throw error;
+          if (error.code === 'EPERM' || error.code === 'EXDEV') {
+            await copyFile(temporary, target, constants.COPYFILE_EXCL).catch(err => {
+              if (err.code !== 'EEXIST') throw err;
+            });
+          } else if (error.code !== 'EEXIST') {
+            throw error;
+          }
         }
       } finally {
         await rm(temporary, {force:true});

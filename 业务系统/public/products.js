@@ -32,12 +32,17 @@ function filterBar(facets) {
 <div class="filter-actions"><button class="primary">筛选</button><button type="button" data-action="reset-filters">重置</button></div>
 </form>`;
 }
-export async function renderProductPage({page, user, selected, api, e, btn, field, heading, emptyState, card, label, money}) {
+export async function renderProductPage({page, user, selected, api, e, btn, field, heading, emptyState, card, label, money, peerAvatar}) {
   let html = '';
   if(page==='market'){
-    const facets=await api('/products/facets');
     const query=new URLSearchParams(active()).toString();
-    const ps=await api('/products'+(query?'?'+query:''));
+    const [facets,ps,favs]=await Promise.all([
+      api('/products/facets'),
+      api('/products'+(query?'?'+query:'')),
+      user?.role==='student'?api('/favorites').catch(()=>[]):Promise.resolve([])
+    ]);
+    const favIds=new Set(favs.map(f=>f.id));
+    for(const p of ps){p.favorited=favIds.has(p.id);p.canFavorite=user?.role==='student';}
     let emptyAction='',emptyHint='过段时间再来看看，也欢迎分享你的闲置。';
     if(!user)emptyAction=btn('auth','登录，发布闲置','primary');
     else if(user.role==='student')emptyAction=user.certified?'<button data-page="publish" class="primary">发布我的闲置</button>':'<button data-page="cert" class="primary">前往身份认证</button>';
@@ -50,8 +55,28 @@ export async function renderProductPage({page, user, selected, api, e, btn, fiel
   else if(page==='detail'){
     const p=await api('/products/'+selected);
     const retryIntent=user&&await pendingOrder(user.id,p.id);
-    if(user){const favs=await api('/favorites').catch(()=>[]);p.favorited=favs.some(f=>f.id===p.id);}
-    html=heading(p.title)+`<div class="twocol"><section class="panel">${p.images.map(url=>`<img src="${url}" alt="商品图片" class="product-image">`).join('')}<p>${e(p.description)}</p><span class="badge" data-status="${e(p.status)}">${label(p.status)}</span><p>${e(p.owner_name)} · ${e(p.condition_text)}</p><span class="price">${money(p.price)}</span></section><section class="panel"><h2>核对交易约定</h2><div class="delivery-location"><strong>建议交货地点</strong><p>${e(p.delivery_location||'尚未填写，请与卖家协商')}</p><small>最终地点由双方协商确认</small></div><p>资金双方线下处理，平台不验证到账。</p>${p.trade_type==='exchange'?`<form id="offerform">${field('offerTitle','提供物品名称','text','required')}${field('offerCondition','成色','text','required')}<div class="field"><label for="offerDescription">提供物品描述</label><textarea id="offerDescription" required></textarea></div>${field('offerImages','1～6张物品图片','file','accept="image/png,image/jpeg" multiple required')}${field('topup','差价（元）','number','value="0" min="0" max="99999.99" step="0.01"')}<div class="field"><label for="payer">差价付款方向</label><select id="payer"><option value="buyer">买家付给卖家</option><option value="seller">卖家付给买家</option></select></div></form>`:''}${p.status==='live'&&user?.id!==p.owner_id?`<button data-contact-product="${p.id}">联系卖家</button>`:''}${(p.status==='live'||p.status==='rejected')&&user&&user.id===p.owner_id?`<button class="ghost" data-edit="${p.id}">修改并重新提交</button>`:''}${p.status==='live'&&user&&user.id===p.owner_id?`<button class="ghost" data-product-state="off" data-product="${p.id}">下架</button>`:''}${p.status==='off'&&user&&user.id===p.owner_id?`<button class="ghost" data-product-state="relist" data-product="${p.id}">重新上架</button>`:''}${user?`<button class="ghost" data-favorite="${p.id}">${p.favorited?'已收藏':'收藏'}</button>`:''}${(p.status==='live'||retryIntent)?`<button data-action="buy" data-product-version="${Number(p.version)}" class="primary">${retryIntent?'重试下单':'确认下单'}</button>`:'<p>物品暂不可交易。</p>'}<p class="muted">卖家48小时内接单，约定变更须结束原单后重新下单。</p></section></div>`
+    if(user?.role==='student'){const favs=await api('/favorites').catch(()=>[]);p.favorited=favs.some(f=>f.id===p.id);}
+    const canContact=p.status==='live'&&user?.role==='student'&&user.certified&&user.id!==p.owner_id;
+    let contactUi='';
+    if(canContact)contactUi=`<button data-contact-product="${p.id}">联系卖家</button>`;
+    else if(!user)contactUi='<p class="muted">登录后可联系卖家咨询。</p>';
+    else if(user.role==='student'&&!user.certified&&user.id!==p.owner_id)contactUi='<p class="muted">完成校园认证后即可联系卖家。</p>';
+    else if(user.role==='student'&&user.id!==p.owner_id&&p.status!=='live')contactUi='<p class="muted">物品当前非在售状态，暂不可发起新咨询。</p>';
+    const reportUi=user?.role==='student'&&user.id!==p.owner_id
+      ? `<details class="report-box"><summary>交易前发现问题？举报此商品</summary><form id="reportform" data-target-id="${p.id}"><div class="field"><label for="reportType">举报原因</label><select id="reportType" name="reasonType"><option value="虚假信息">虚假信息</option><option value="违禁品">违禁品</option><option value="欺诈">欺诈</option><option value="人身攻击">人身攻击</option><option value="其他">其他</option></select></div><div class="field"><label for="reportReason">详细说明（5～500字）</label><textarea id="reportReason" name="reason" minlength="5" maxlength="500" required placeholder="请描述具体问题"></textarea></div><button type="submit" class="ghost">提交举报</button></form></details>`
+      : '';
+    const s=p.seller;
+    let sellerPanel='';
+    if(s){
+      const sName=s.nickname||s.username;
+      const sAvatar=(user&&peerAvatar)?peerAvatar(s.id,sName,s.avatarVersion,'avatar-large'):`<span class="avatar avatar-default avatar-large" aria-label="默认头像">${e(sName.slice(0,1).toUpperCase())}</span>`;
+      const rev=s.reviews||{count:0,average:null,items:[]};
+      const revList=rev.count
+        ? rev.items.map(r=>`<article class="review-card"><div class="row"><strong>${e(r.reviewer)}${r.product_title?` <small class="muted">· ${e(r.product_title)}</small>`:''}</strong><span class="badge" data-status="approved">${'★'.repeat(r.rating)}${'☆'.repeat(5-r.rating)}</span></div><p>${e(r.content)}</p>${r.reply?`<p class="muted">卖家回复：${e(r.reply)}</p>`:''}<small class="muted">${new Date(r.created_at).toLocaleDateString()}</small></article>`).join('')
+        : '<p class="muted">该卖家暂无历史交易评价。</p>';
+      sellerPanel=`<section class="panel seller-panel"><h2>卖家信息与历史交易评价</h2><div class="profile-hero">${sAvatar}<div><h3>${e(sName)}</h3><p class="muted">@${e(s.username)} · ${s.certified?'已认证学生':'未认证学生'} · 已成交 ${s.completedCount||0} 笔${rev.count?` · ★ ${rev.average} 分（${rev.count}条评价）`:' · 暂无评价'}</p><p class="muted">${e(s.bio||'这位同学还没有填写个人简介。')}</p></div>${user?`<button type="button" class="ghost" data-page="users/${s.id}">查看卖家主页</button>`:''}</div><h3>历史订单评价（${rev.count}）</h3>${revList}</section>`;
+    }
+    html=heading(p.title)+`<div class="twocol"><section class="panel">${p.images.map(url=>`<img src="${e(url)}" alt="商品图片" class="product-image">`).join('')}<p>${e(p.description)}</p><span class="badge" data-status="${e(p.status)}">${label(p.status)}</span><p>${e(p.owner_name)} · ${e(p.condition_text)}</p><span class="price">${money(p.price)}</span></section><section class="panel"><h2>核对交易约定</h2><div class="delivery-location"><strong>建议交货地点</strong><p>${e(p.delivery_location||'尚未填写，请与卖家协商')}</p><small>最终地点由双方协商确认</small></div><p>资金双方线下处理，平台不验证到账。</p>${p.trade_type==='exchange'?`<form id="offerform">${field('offerTitle','提供物品名称','text','required')}${field('offerCondition','成色','text','required')}<div class="field"><label for="offerDescription">提供物品描述</label><textarea id="offerDescription" required></textarea></div>${field('offerImages','1～6张物品图片','file','accept="image/png,image/jpeg" multiple required')}${field('topup','差价（元）','number','value="0" min="0" max="99999.99" step="0.01"')}<div class="field"><label for="payer">差价付款方向</label><select id="payer"><option value="buyer">买家付给卖家</option><option value="seller">卖家付给买家</option></select></div></form>`:''}${contactUi}${(p.status==='live'||p.status==='rejected')&&user&&user.id===p.owner_id?`<button class="ghost" data-edit="${p.id}">修改并重新提交</button>`:''}${p.status==='live'&&user&&user.id===p.owner_id?`<button class="ghost" data-product-state="off" data-product="${p.id}">下架</button>`:''}${p.status==='off'&&user&&user.id===p.owner_id?`<button class="ghost" data-product-state="relist" data-product="${p.id}">重新上架</button>`:''}${user?.role==='student'?`<button class="ghost" data-favorite="${p.id}" data-favorited="${p.favorited?'1':'0'}">${p.favorited?'已收藏':'收藏'}</button>`:''}${(p.status==='live'||retryIntent)?`<button data-action="buy" data-product-version="${Number(p.version)}" class="primary">${retryIntent?'重试下单':'确认下单'}</button>`:'<p>物品暂不可交易。</p>'}${reportUi}<p class="muted">卖家48小时内接单，约定变更须结束原单后重新下单。</p></section></div>`+sellerPanel
   }
     if(page==='publish'||page==='edit'){
       if(user?.role!=='student'||!user.certified){
@@ -76,9 +101,14 @@ export async function renderProductPage({page, user, selected, api, e, btn, fiel
       if(!editing)watchUnsaved();
     }
     if(page==='favorites'){
+      if(user?.role!=='student'){
+        return emptyState('收藏功能仅面向学生账号','请退出管理员账号，使用学生账号管理收藏。');
+      }
       const list=await api('/favorites');
-      html=heading('我的收藏','最多 100 件，失效的物品会标注出来，可以随时取消收藏。')
-        +`<div class="grid">${list.map(p=>`<div class="favitem">${card(p)}<button class="ghost" data-favorite="${p.id}" data-favorited="1">取消收藏</button></div>`).join('')||emptyState('还没有收藏','在物品详情页点“收藏”，这里就能找到它。')}</div>`;
+      const staleCount=list.filter(p=>!p.available).length;
+      const toolbar=staleCount?`<div class="fav-toolbar"><span class="muted">共有 ${list.length} 件收藏，其中 ${staleCount} 件已失效。</span><button type="button" class="ghost" data-action="clear-unavailable-favorites">一键清理失效物品（${staleCount}）</button></div>`:'';
+      html=heading('我的收藏','最多 100 件，失效的物品会标注出来，可以随时取消或一键清理。')+toolbar
+        +`<div class="grid">${list.map(p=>`<div class="favitem${p.available?'':' favitem-stale'}">${card(p)}<div class="favitem-actions">${p.available?'':'<span class="badge" data-status="off">已失效</span>'}<button class="ghost" data-favorite="${p.id}" data-favorited="1">取消收藏</button></div></div>`).join('')||emptyState('还没有收藏','在物品详情页或市场卡片上点“收藏”，这里就能找到它。')}</div>`;
     }
     if(page==='mine'){
       const ps=await api('/products/mine');
@@ -260,13 +290,61 @@ export async function changeProductState({ api, toast, navigate, id, action }) {
   }
 }
 
-export async function toggleFavorite({ api, toast, render, id, favorite }) {
+export async function toggleFavorite({ api, toast, render, id, favorite, button, page }) {
   try {
     if (favorite) await api('/products/' + id + '/favorite', 'DELETE');
     else await api('/products/' + id + '/favorite', 'POST');
-    toast(favorite ? '已取消收藏' : '已加入收藏');
-    await render();
+    const next = !favorite;
+    toast(next ? '已加入收藏' : '已取消收藏');
+    if (page === 'favorites' || !button) {
+      await render();
+      return;
+    }
+    // 局部 DOM 刷新，避免整页重渲染导致滚动位置丢失。
+    button.dataset.favorited = next ? '1' : '0';
+    if (button.classList.contains('fav-toggle')) {
+      button.classList.toggle('is-favorited', next);
+      button.setAttribute('aria-pressed', next ? 'true' : 'false');
+      const svg = button.querySelector('svg');
+      if (svg) svg.setAttribute('fill', next ? 'currentColor' : 'none');
+      let labelSpan = button.querySelector('span');
+      if (next && !labelSpan) {
+        labelSpan = document.createElement('span');
+        labelSpan.textContent = '已收藏';
+        button.appendChild(labelSpan);
+      } else if (!next && labelSpan) {
+        labelSpan.remove();
+      }
+      const cardEl = button.closest('.card');
+      if (cardEl && cardEl.getAttribute('aria-label')) {
+        const baseLabel = cardEl.getAttribute('aria-label').replace(/（已收藏）$/, '');
+        cardEl.setAttribute('aria-label', next ? baseLabel + '（已收藏）' : baseLabel);
+      }
+    } else {
+      button.textContent = next ? '已收藏' : '收藏';
+    }
   } catch (err) {
     toast(err.message || '操作失败');
   }
+}
+
+export async function clearUnavailableFavorites({ api, toast, render }) {
+  try {
+    const r = await api('/favorites/unavailable', 'DELETE');
+    toast(r.removed ? `已清理 ${r.removed} 件失效收藏` : '当前没有失效收藏');
+    await render();
+  } catch (err) {
+    toast(err.message || '清理失败');
+  }
+}
+
+export async function submitProductReport({ form, api, toast }) {
+  const targetId = Number(form.dataset.targetId);
+  const reasonType = form.elements.reasonType.value;
+  const reason = form.elements.reason.value.trim();
+  const r = await api('/reports', 'POST', { targetType: 'product', targetId, reasonType, reason });
+  form.reset();
+  const box = form.closest('details');
+  if (box) box.open = false;
+  toast(r.merged ? '已并入你 7 天内的同原因举报' : '举报已提交，管理员将尽快核查');
 }

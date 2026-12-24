@@ -1,8 +1,8 @@
 import {createMessages} from './messages.js';
 import {renderAccountPage, createAccountActions} from './accounts.js';
-import {renderAdminPage, filterAccounts, reviewItem, grantAction, unlockAccount, resetPassword, applyAuditFilter, resetAuditFilter, saveCategory, categoryAction} from './admin.js';
-import {renderOrderPage, placeOrder, readNotification, updateOrder, submitOrderReview, replyOrderReview} from './orders.js';
-import {renderProductPage, publishProduct, saveDraft, saveProductEdit, changeProductState, toggleFavorite, applyFilters, resetFilters} from './products.js';
+import {renderAdminPage, filterAccounts, reviewItem, grantAction, unlockAccount, resetPassword, applyAuditFilter, resetAuditFilter, saveCategory, categoryAction, sanctionAction, handleReportAction, setReportFilter} from './admin.js';
+import {renderOrderPage, placeOrder, readNotification, readAllNotifications, updateOrder, selectStar, submitOrderReview, replyOrderReview, submitOrderReport} from './orders.js';
+import {renderProductPage, publishProduct, saveDraft, saveProductEdit, changeProductState, toggleFavorite, clearUnavailableFavorites, submitProductReport, applyFilters, resetFilters} from './products.js';
 
 const $=s=>document.querySelector(s),e=s=>String(s??'').replace(/[&<>"']/g,c=>({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
@@ -11,12 +11,14 @@ const $=s=>document.querySelector(s),e=s=>String(s??'').replace(/[&<>"']/g,c=>({
 let user=null,csrf='',page=location.hash.slice(1)||'market',selected=null,loading=false;
 
 function readDetailRoute() {
-  const match=/^detail\/(\d+)$/.exec(page);
-  if(match){selected=Number(match[1]);page='detail';}
+  const detailMatch=/^detail\/(\d+)$/.exec(page);
+  if(detailMatch){selected=Number(detailMatch[1]);page='detail';return;}
+  const editMatch=/^edit\/(\d+)$/.exec(page);
+  if(editMatch){selected=Number(editMatch[1]);page='edit';}
 }
 readDetailRoute();
 const labels={
-  pending:'待审核',approved:'通过',rejected:'驳回',live:'在售',reserved:'已预订',sold:'已成交',off:'已下架',delivery:'待交付',confirmation:'待双方确认',completed:'已完成',cancelled:'已取消',closed:'已关闭',sale:'出售',gift:'免费转让',exchange:'以物易物'
+  pending:'待审核',approved:'通过',rejected:'驳回',live:'在售',reserved:'已预订',sold:'已成交',off:'已下架',violation:'违规下架',ban_expired:'封禁待复核',delivery:'待交付',confirmation:'待双方确认',completed:'已完成',cancelled:'已取消',closed:'已关闭',sale:'出售',gift:'免费转让',exchange:'以物易物'
 }
 ;
 const label=s=>labels[s]||s;
@@ -66,6 +68,13 @@ async function api(path, method = 'GET', data, background = false) {
     }
     );
     const b = await r.json();
+    if (r.status === 401 && !background && user && path !== '/login' && path !== '/me') {
+      user = null;
+      csrf = '';
+      clearNavBadges();
+      page = 'auth';
+      history.replaceState(null, '', '#auth');
+    }
     if (!r.ok) throw Object.assign(Error(b.error || '请求失败'), {status:r.status, code:b.code});
     return b;
   }
@@ -89,7 +98,14 @@ function heading(t,s=''){
   return `<div class="title"><div><span class="eyebrow">CAMPUS CIRCULAR</span><h1>${e(t)}</h1><p class="muted">${e(s)}</p></div></div>`
 }
 function card(p){
-  return `<article class="card" data-detail="${p.id}" role="button" tabindex="0" aria-label="查看${e(p.title)}详情">${p.images[0]?`<img src="${p.images[0]}" alt="${e(p.title)}" class="card-image" width="600" height="450" loading="lazy">`:''}<div class="cardbody"><span class="badge" data-status="${e(p.status)}">${label(p.status)} · ${label(p.trade_type)}</span><h3>${e(p.title)}</h3><p class="muted">${e(p.category)} · ${e(p.condition_text)}</p><div class="row"><span class="price">${money(p.price)}</span></div>${p.review_reason?`<p>${e(p.review_reason)}</p>`:''}</div></article>`
+  const unavailable=p.available===false;
+  const heart=`<svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="${p.favorited?'currentColor':'none'}" stroke="currentColor" stroke-width="2"><path d="M12 20.5 4.7 13.2a5 5 0 0 1 7.1-7.1l.2.2.2-.2a5 5 0 0 1 7.1 7.1Z"/></svg>`;
+  const favBadge=p.canFavorite
+    ? `<button type="button" class="fav-toggle${p.favorited?' is-favorited':''}" data-favorite="${p.id}" data-favorited="${p.favorited?'1':'0'}" aria-pressed="${p.favorited?'true':'false'}" aria-label="${p.favorited?'取消收藏':'收藏'}${e(p.title)}">${heart}${p.favorited?'<span>已收藏</span>':''}</button>`
+    : (p.favorited?`<span class="fav-badge" data-favorited-badge aria-label="已收藏">${heart}已收藏</span>`:'');
+  const interactive=unavailable?'':` data-detail="${p.id}" role="button" tabindex="0" aria-label="查看${e(p.title)}详情${p.favorited?'（已收藏）':''}"`;
+  const sellerDisplay=p.owner_name?`${e(p.owner_nickname||p.owner_name)}${p.owner_certified?' · 已认证':''}${p.seller_review_count?` · ★ ${p.seller_rating_avg}（${p.seller_review_count}评）`:''}`:'';
+  return `<article class="card${unavailable?' card-disabled':''}"${interactive}>${favBadge}${p.images[0]?`<img src="${e(p.images[0])}" alt="${e(p.title)}" class="card-image" width="600" height="450" loading="lazy">`:''}<div class="cardbody"><span class="badge" data-status="${e(p.status)}">${label(p.status)} · ${label(p.trade_type)}</span><h3>${e(p.title)}</h3><p class="muted">${e(p.category)} · ${e(p.condition_text)}</p>${sellerDisplay?`<p class="card-seller">${sellerDisplay}</p>`:''}<div class="row"><span class="price">${money(p.price)}</span></div>${p.review_reason?`<p>${e(p.review_reason)}</p>`:''}</div></article>`
 }
 const messages = createMessages({
   $, api, e, emptyState, heading, peerAvatar,
@@ -120,6 +136,45 @@ const productActions = {$, api, files, toast, navigate};
 const orderActions = {...productActions, render};
 const adminActions = {$, api, toast, render};
 
+// 轻量统一红点聚合（GET /api/badges）：防止每 15 秒全量拉取订单/通知，并校验 accountId 避免登出/切号竞态。
+function setBadge(id, count, label) {
+  const el = $(id);
+  if (!el) return;
+  if (!count || count <= 0) {
+    el.hidden = true;
+    el.textContent = '';
+    el.removeAttribute('aria-label');
+    el.removeAttribute('title');
+    return;
+  }
+  el.textContent = count > 99 ? '99+' : String(count);
+  el.setAttribute('aria-label', label || String(count));
+  if (label) el.title = label;
+  el.hidden = false;
+}
+function clearNavBadges() {
+  for (const id of ['#orderUnread', '#notificationUnread', '#adminUnread', '#messageUnread']) setBadge(id, 0);
+}
+function updateNavBadges() {
+  const accountId = user?.id;
+  if (!accountId) { clearNavBadges(); return; }
+  api('/badges', 'GET', undefined, true).then(b => {
+    if (user?.id !== accountId) return;
+    setBadge('#orderUnread', user.role === 'student' ? b.orders : 0, `${b.orders} 笔待处理订单`);
+    setBadge('#notificationUnread', b.notifications, `${b.notifications} 条未读站内通知`);
+    if (user.role === 'admin' && b.admin) {
+      const parts = [];
+      if (b.admin.certifications) parts.push(`身份审核 ${b.admin.certifications}`);
+      if (b.admin.products) parts.push(`商品审核 ${b.admin.products}`);
+      if (b.admin.reports) parts.push(`待处理举报 ${b.admin.reports}`);
+      if (b.admin.banExpired) parts.push(`封禁待复核 ${b.admin.banExpired}`);
+      setBadge('#adminUnread', b.admin.total, parts.join(' · ') || '暂无待审事项');
+    } else {
+      setBadge('#adminUnread', 0);
+    }
+  }).catch(() => {});
+}
+
 async function render(){
   if(loading)return;
   loading=true;
@@ -128,8 +183,9 @@ async function render(){
   try{
     $('#account').innerHTML=user?`${e(user.username)} · ${user.role==='admin'?'管理员':user.certified?'已认证学生':'未认证'} <button data-page="profile" class="account-profile">${avatarMarkup()}<span>我的</span></button> ${btn('logout','退出')}`:btn('auth','登录 / 注册');
     $('[data-page="admin"]').hidden=user?.role!=='admin';
+    $('[data-page="favorites"]').hidden=user?.role==='admin';
     document.querySelectorAll('[data-page]').forEach(b=>{
-      const active=b.dataset.page===page||(b.dataset.page==='messages'&&page.startsWith('messages/'));
+      const active=b.dataset.page===page||(b.dataset.page==='messages'&&page.startsWith('messages/'))||(b.dataset.page==='admin'&&page.startsWith('admin'));
       b.classList.toggle('active',active);
       if(active)b.setAttribute('aria-current','page');
       else b.removeAttribute('aria-current');
@@ -138,7 +194,7 @@ async function render(){
     let html='';
     const context = {page, user, api, e, heading, emptyState};
     const accountContext = {...context, field, avatarMarkup, peerAvatar, card, resetAvatarEditor: accountActions.resetAvatarEditor};
-    const productContext = {...context, selected, btn, field, card, label, money};
+    const productContext = {...context, selected, btn, field, card, label, money, peerAvatar};
 
     if (page === 'auth' || page === 'register') {
       html = await renderAccountPage(accountContext);
@@ -152,15 +208,16 @@ async function render(){
       html = await messages.renderPage(page);
     } else if (['profile', 'profile-edit', 'cert'].includes(page) || /^users\/\d+$/.test(page)) {
       html = await renderAccountPage(accountContext);
-    } else if (page === 'publish' || page === 'mine') {
+    } else if (['publish', 'mine', 'favorites', 'edit'].includes(page)) {
       html = await renderProductPage(productContext);
     } else if (page === 'notifications' || page === 'orders' || /^orders\/\d+$/.test(page)) {
       html = await renderOrderPage({...context, label, money});
-    } else if (page === 'admin' || page === 'admin-audit' || /^admin-statistics(?:\/week)?$/.test(page) || page === 'admin-users' || page === 'admin-categories' || /^admin-users\/\d+$/.test(page)) {
+    } else if (page === 'admin' || page === 'admin-audit' || /^admin-statistics(?:\/week)?$/.test(page) || page === 'admin-users' || page === 'admin-categories' || page === 'admin-sanctions' || page === 'admin-reports' || /^admin-users\/\d+$/.test(page)) {
       html = await renderAdminPage({...context, label, money});
     }
     $('#app').innerHTML=html;
     messages.afterRender();
+    updateNavBadges();
     if(focusedPage!==page){
       $('#app').focus({
         preventScroll:true
@@ -170,6 +227,7 @@ async function render(){
     }
   }
   catch(err){
+    if(err.status===401&&!user){loading=false;return render();}
     $('#app').innerHTML=heading('暂时无法显示')+`<section class="panel">${e(err.message)}</section>`;
     toast(err.message,'error')
   }
@@ -212,6 +270,9 @@ document.addEventListener('submit',async ev=>{
     if (ev.target.id === 'filterform') return await applyFilters(productActions);
     if (ev.target.id === 'categoryform') return await saveCategory(adminActions);
     if (ev.target.id === 'auditfilter') return await applyAuditFilter(adminActions);
+    if (ev.target.id === 'reportform') return await submitProductReport({form: ev.target, api, toast});
+    if (ev.target.id === 'orderreportform') return await submitOrderReport({form: ev.target, api, toast});
+    if (ev.target.id === 'orderreviewform') return await submitOrderReview(ev.target, orderActions);
   }
   catch(err){
     formError(err,ev.target)
@@ -248,19 +309,26 @@ document.addEventListener('click',async ev=>{
       history.replaceState(null,'','#'+page);
       return render();
     }
-    if(b.dataset.favorite){await toggleFavorite({...productActions,render,id:+b.dataset.favorite,favorite:b.dataset.favorited==='1'});return;}
+    if(b.dataset.action==='save-draft'){await saveDraft({...productActions});return;}
+    if(b.dataset.action==='read-all-notifications'){await readAllNotifications(orderActions);return;}
+    if(b.dataset.action==='clear-unavailable-favorites'){await clearUnavailableFavorites({...productActions,render});return;}
+    if(b.dataset.favorite){await toggleFavorite({...productActions,render,id:+b.dataset.favorite,favorite:b.dataset.favorited==='1',button:b,page});return;}
     if(b.dataset.productState){await changeProductState({...productActions,id:+b.dataset.product,action:b.dataset.productState});return;}
-    if(b.dataset.edit){selected=+b.dataset.edit;page='edit';history.replaceState(null,'','#edit');return render();}
+    if(b.dataset.edit){selected=+b.dataset.edit;page='edit';history.replaceState(null,'','#edit/'+selected);return render();}
     if(b.dataset.detail){
       selected=+b.dataset.detail;
       page='detail';
       history.replaceState(null,'','#detail/'+selected);
       return render()
     }
+    if (b.dataset.star) return selectStar(b);
     if (b.dataset.review) return await reviewItem(b.dataset.review, adminActions);
     if (b.dataset.orderReview) return await submitOrderReview(b.dataset.orderReview, orderActions);
     if (b.dataset.orderReply) return await replyOrderReview(b.dataset.orderReply, orderActions);
     if (b.dataset.cat) return await categoryAction(b.dataset.cat, adminActions);
+    if (b.dataset.sanction) return await sanctionAction(b.dataset.sanction, adminActions);
+    if (b.dataset.reportHandle) return await handleReportAction(b.dataset.reportHandle, adminActions);
+    if (b.dataset.reportFilter) return await setReportFilter(b.dataset.reportFilter, adminActions);
     if (b.dataset.grant) return await grantAction(b.dataset.grant, adminActions);
     if (b.dataset.unlock) return await unlockAccount(b.dataset.unlock, adminActions);
     if (b.dataset.pwd) return await resetPassword(b.dataset.pwd, adminActions);
@@ -292,7 +360,12 @@ window.addEventListener('hashchange',()=>{
   render()
 }
 );
-setInterval(()=>{if(!loading)messages.poll();},5000);
+let badgeTick=0;
+setInterval(()=>{
+  if(loading)return;
+  messages.poll();
+  if(!document.hidden&&++badgeTick%3===0)updateNavBadges();
+},5000);
 refresh().catch(error=>{
   $('#app').innerHTML=emptyState('暂时无法连接服务','请确认本地服务器正在运行，然后刷新页面重试。');
   toast(error.message,'error')

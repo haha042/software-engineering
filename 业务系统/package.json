@@ -10,6 +10,7 @@
     "start": "node src/server.js",
     "test": "node --test test/*.test.js",
     "setup": "node src/setup.js",
+    "seed": "node scripts/seed-demo.js",
     "restore": "node scripts/restore-backup.js"
   }
 }

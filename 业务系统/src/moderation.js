@@ -4,21 +4,7 @@ const ACTIVE = ['pending', 'delivery', 'confirmation'];
 const PENDING_HOURS = 48;
 
 export function createModerationRoutes({ db, now, auth, body, fail, text, tx, audit, notice, accountState }) {
-  // 迁移写成幂等的：老库补列，新库无操作。放在模块里是为了避开 database.js 的多人同改。
-  const ensureSchema = () => {
-    const columns = db.prepare('PRAGMA table_info(orders)').all().map(c => c.name);
-    const extra = [
-      ['paused_stage', 'TEXT'],
-      ['paused_deadline', 'INTEGER'],
-      ['paused_at', 'INTEGER'],
-      ['pause_reason', "TEXT NOT NULL DEFAULT ''"],
-      ['close_reason', "TEXT NOT NULL DEFAULT ''"],
-    ];
-    for (const [name, definition] of extra) {
-      if (!columns.includes(name)) db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
-    }
-  };
-  ensureSchema();
+  // orders 的暂停/终止扩展列已统一收口至 src/database.js。
 
   const quotaOf = uid => db.prepare("SELECT COUNT(*) n FROM products WHERE owner_id=? AND status IN ('pending','live')").get(uid).n;
   const findOrder = id => db.prepare('SELECT * FROM orders WHERE id=?').get(id);

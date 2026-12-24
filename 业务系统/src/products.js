@@ -1,7 +1,7 @@
 const TRADE_TYPES = ['sale', 'gift', 'exchange'];
 // 关键词按字面匹配：用户输入的 % 与 _ 不当通配符使用。
 const like = s => '%' + s.replace(/[\\%_]/g, c => '\\' + c) + '%';
-export function createProductRoutes({db, now, auth, body, fail, text, session, images, amount, tx, quota, publicProduct}) {
+export function createProductRoutes({db, now, auth, body, fail, text, session, images, amount, tx, quota, publicProduct, notifyAdmins, sellerInfo}) {
   // 价格筛选以「元」接收，入库与比较统一用「分」，避免浮点误差。
   const priceCents = (value, name) => {
     if (value === null || value === '') return null;
@@ -33,6 +33,12 @@ export function createProductRoutes({db, now, auth, body, fail, text, session, i
     if (path === '/api/products' && method === 'GET') {
       const q = (url.searchParams.get('q') || '').trim();
       const category = (url.searchParams.get('category') || '').trim();
+      const categoryIdRaw = (url.searchParams.get('categoryId') || '').trim();
+      let categoryId = null;
+      if (categoryIdRaw) {
+        if (!/^\d+$/.test(categoryIdRaw) || Number(categoryIdRaw) <= 0) fail(400, '分类编号须为正整数');
+        categoryId = Number(categoryIdRaw);
+      }
       const condition = (url.searchParams.get('condition') || '').trim();
       const tradeType = (url.searchParams.get('tradeType') || '').trim();
       if (tradeType && !TRADE_TYPES.includes(tradeType)) fail(400, '交易方式须为出售、免费转让或以物易物');
@@ -54,13 +60,17 @@ export function createProductRoutes({db, now, auth, body, fail, text, session, i
         where.push("(p.title LIKE ? ESCAPE '\\' OR p.description LIKE ? ESCAPE '\\')");
         params.push(like(q), like(q));
       }
-      if (category) { where.push('p.category=?'); params.push(category); }
+      if (categoryId !== null) { where.push('p.category_id=?'); params.push(categoryId); }
+      else if (category) { where.push('p.category=?'); params.push(category); }
       if (condition) { where.push('p.condition_text=?'); params.push(condition); }
       if (tradeType) { where.push('p.trade_type=?'); params.push(tradeType); }
       // 交换单价格为空，价格区间只对出售与赠送生效。
       if (min !== null) { where.push('p.price IS NOT NULL AND p.price>=?'); params.push(min); }
       if (max !== null) { where.push('p.price IS NOT NULL AND p.price<=?'); params.push(max); }
-      const rows = db.prepare(`SELECT p.*,u.username owner_name FROM products p JOIN users u ON u.id=p.owner_id WHERE ${where.join(' AND ')} ORDER BY ${SORTS[sort]}`).all(...params);
+      const rows = db.prepare(`SELECT p.*,u.username owner_name,u.nickname owner_nickname,u.certified owner_certified,
+        (SELECT COUNT(*) FROM reviews r WHERE r.reviewee_id=p.owner_id) seller_review_count,
+        (SELECT ROUND(AVG(r.rating),1) FROM reviews r WHERE r.reviewee_id=p.owner_id) seller_rating_avg
+        FROM products p JOIN users u ON u.id=p.owner_id WHERE ${where.join(' AND ')} ORDER BY ${SORTS[sort]}`).all(...params);
       return send(200, rows.map(publicProduct));
     }
     if (path === '/api/products/facets' && method === 'GET') {
@@ -90,7 +100,7 @@ export function createProductRoutes({db, now, auth, body, fail, text, session, i
       return send(200, { draft: { ...publicProduct(d), imageIds } });
     }
     if (path === '/api/products/draft' && method === 'PUT') {
-      const u = auth(req, 'student'), b = await body(req), f = draftInput(b);
+      const u = auth(req, 'student'), b = await body(req, 44 * 1024 * 1024), f = draftInput(b);
       const id = tx(() => {
         const d = myDraft(u.id);
         if (d) {
@@ -119,7 +129,7 @@ export function createProductRoutes({db, now, auth, body, fail, text, session, i
       return send(200, { ok: true, removed: Boolean(d) });
     }
     if (path === '/api/products' && method === 'POST') {
-      const u = auth(req, 'student'), b = await body(req), type = b.tradeType;
+      const u = auth(req, 'student'), b = await body(req, 44 * 1024 * 1024), type = b.tradeType;
       if (!['sale', 'gift', 'exchange'].includes(type)) fail(400, '交易方式错误');
       const price = type === 'exchange' ? null : type === 'gift' ? 0 : amount(b.price);
       if (type === 'sale' && price <= 0) fail(400, '出售价格须大于0');
@@ -147,34 +157,43 @@ export function createProductRoutes({db, now, auth, body, fail, text, session, i
           db.prepare('DELETE FROM product_images WHERE product_id=?').run(productId);
           for (const img of (imgs || [])) db.prepare('INSERT INTO product_images(product_id,data_url) VALUES(?,?)').run(productId, img);
         }
+        if (notifyAdmins) notifyAdmins(`product-new:${productId}`, `收到新的待审核商品 #${productId}：《${values[0]}》。`);
         return productId;
       });
       return send(201, { id, status: 'pending' });
     }
-    // —— 收藏（C06）：需要认证；每人最多 100 件；重复收藏幂等；失效商品仍返回但带 available 标记 ——
+    // —— 收藏（C06 / VT-01 / VT-05）：已登录学生可用（含未认证）；仅可收藏在售商品；失效收藏不泄露私有详情 ——
     if (path === '/api/favorites' && method === 'GET') {
-      const u = auth(req, 'student');
+      const u = auth(req, 'student_account');
       const rows = db.prepare(`SELECT f.id AS favorite_id, f.created_at AS favorited_at, p.*
         FROM favorites f JOIN products p ON p.id=f.product_id
         WHERE f.user_id=? ORDER BY f.id DESC`).all(u.id);
-      return send(200, rows.map(r => ({
-        ...publicProduct(r),
-        favoriteId: r.favorite_id,
-        favoritedAt: r.favorited_at,
-        available: r.status === 'live'
-      })));
+      return send(200, rows.map(r => r.status === 'live'
+        ? { ...publicProduct(r), favoriteId: r.favorite_id, favoritedAt: r.favorited_at, available: true }
+        : {
+            id: r.id, title: r.title, category: r.category, condition_text: r.condition_text,
+            trade_type: r.trade_type, price: r.price, status: r.status, images: [],
+            favoriteId: r.favorite_id, favoritedAt: r.favorited_at, available: false
+          }));
+    }
+    if (path === '/api/favorites/unavailable' && method === 'DELETE') {
+      const u = auth(req, 'student_account');
+      const info = db.prepare("DELETE FROM favorites WHERE user_id=? AND product_id IN (SELECT id FROM products WHERE status<>'live')").run(u.id);
+      return send(200, { ok: true, removed: Number(info.changes || 0) });
     }
     let favMatch = path.match(/^\/api\/products\/(\d+)\/favorite$/);
     if (favMatch && (method === 'POST' || method === 'DELETE')) {
-      const u = auth(req, 'student', '收藏需要先完成校园认证');
+      const u = auth(req, 'student_account');
       const id = +favMatch[1];
-      if (!db.prepare('SELECT id FROM products WHERE id=?').get(id)) fail(404, '物品不存在');
+      const target = db.prepare('SELECT id,status FROM products WHERE id=?').get(id);
+      if (!target) fail(404, '物品不存在');
       const exists = db.prepare('SELECT id FROM favorites WHERE user_id=? AND product_id=?').get(u.id, id);
       if (method === 'DELETE') {
         if (exists) db.prepare('DELETE FROM favorites WHERE id=?').run(exists.id);
         return send(200, { ok: true, favorited: false });
       }
       if (exists) return send(200, { ok: true, favorited: true, duplicated: true });
+      if (target.status !== 'live') fail(404, '物品不存在或暂不可收藏');
       const n = db.prepare('SELECT COUNT(*) n FROM favorites WHERE user_id=?').get(u.id).n;
       if (n >= 100) fail(409, '收藏已达 100 件上限，请先清理不看的物品');
       db.prepare('INSERT INTO favorites(user_id,product_id,created_at) VALUES(?,?,?)').run(u.id, id, now());
@@ -184,7 +203,7 @@ export function createProductRoutes({db, now, auth, body, fail, text, session, i
     if (method === 'POST' && /^\/api\/products\/\d+\/status$/.test(path)) {
       const u = auth(req, 'student');
       const id = Number(path.split('/')[3]);
-      const b = await body(req);
+      const b = await body(req, 44 * 1024 * 1024);
       const action = b.action;
       if (!['off', 'relist'].includes(action)) fail(400, '操作须为下架或重新上架');
       const p = db.prepare('SELECT * FROM products WHERE id=?').get(id);
@@ -213,7 +232,7 @@ export function createProductRoutes({db, now, auth, body, fail, text, session, i
       if (p.status === 'draft') fail(409, '草稿请用草稿接口保存');
       if (p.status === 'off') fail(409, '已下架的物品不能直接修改，请先重新上架');
       if (p.status !== 'live' && p.status !== 'rejected') fail(409, '当前商品状态不允许修改');
-      const b = await body(req);
+      const b = await body(req, 44 * 1024 * 1024);
       const type = b.tradeType === undefined ? p.trade_type : b.tradeType;
       if (!['sale', 'gift', 'exchange'].includes(type)) fail(400, '交易方式错误');
       const rawPrice = b.price === undefined ? p.price / 100 : (typeof b.price === 'number' ? b.price : Number(b.price));
@@ -221,7 +240,7 @@ export function createProductRoutes({db, now, auth, body, fail, text, session, i
       if (type === 'sale' && price <= 0) fail(400, '出售价格须大于0');
       const expectation = type === 'exchange' ? text(b.expectation === undefined ? p.expectation : b.expectation) : '';
       const imgs = b.images === undefined ? null : images(b.images);
-      const category = b.categoryId === undefined ? null : resolveCategory(b);
+      const category = (b.categoryId !== undefined || b.category !== undefined) ? resolveCategory(b) : null;
       tx(() => {
         const current = db.prepare("SELECT status,version FROM products WHERE id=?").get(id);
         if (!current || current.status !== p.status || current.version !== p.version) fail(409, '商品已变化，请刷新后再试');
@@ -238,11 +257,12 @@ export function createProductRoutes({db, now, auth, body, fail, text, session, i
           db.prepare('DELETE FROM product_images WHERE product_id=?').run(id);
           for (const img of imgs) db.prepare('INSERT INTO product_images(product_id,data_url) VALUES(?,?)').run(id, img);
         }
+        if (notifyAdmins) notifyAdmins(`product-edit:${id}:v${p.version + 1}`, `商品 #${id} 已修改并重新提交审核，请查看。`);
       });
       const updated = db.prepare('SELECT * FROM products WHERE id=?').get(id);
       return send(200, { ...publicProduct(updated), resubmitted: updated.status === 'pending' });
     }
-    let match = path.match(/^\/api\/products\/(\d+)$/); if (match && method === 'GET') { const p = db.prepare('SELECT p.*,u.username owner_name FROM products p JOIN users u ON u.id=p.owner_id WHERE p.id=?').get(+match[1]); if (!p) fail(404, '商品不存在'); const u = session(req); const participant = u && db.prepare('SELECT id FROM orders WHERE product_id=? AND (buyer_id=? OR seller_id=?)').get(p.id, u.id, u.id); if (p.status !== 'live' && u?.id !== p.owner_id && u?.role !== 'admin' && !participant) fail(404, '商品不存在或不可见'); return send(200, publicProduct(p)) }
+    let match = path.match(/^\/api\/products\/(\d+)$/); if (match && method === 'GET') { const p = db.prepare('SELECT p.*,u.username owner_name FROM products p JOIN users u ON u.id=p.owner_id WHERE p.id=?').get(+match[1]); if (!p) fail(404, '商品不存在'); const u = session(req); const participant = u && db.prepare('SELECT id FROM orders WHERE product_id=? AND (buyer_id=? OR seller_id=?)').get(p.id, u.id, u.id); if (p.status !== 'live' && u?.id !== p.owner_id && u?.role !== 'admin' && !participant) fail(404, '商品不存在或不可见'); const info = sellerInfo ? sellerInfo(p.owner_id) : null; return send(200, { ...publicProduct(p), seller: info ? { ...info.profile, completedCount: info.completedCount, reviews: info.reviews } : null }) }
     match = path.match(/^\/api\/images\/(\d+)$/); if (match && method === 'GET') { const img = db.prepare('SELECT i.*,p.status,p.owner_id FROM product_images i JOIN products p ON p.id=i.product_id WHERE i.id=?').get(+match[1]); if (!img) fail(404, '图片不存在'); const u = session(req); if (img.status !== 'live' && u?.id !== img.owner_id && u?.role !== 'admin' && !(u && db.prepare('SELECT id FROM orders WHERE product_id=? AND (buyer_id=? OR seller_id=?)').get(img.product_id, u.id, u.id))) fail(404, '图片不可见'); const [prefix, data] = img.data_url.split(','); res.writeHead(200, { 'Content-Type': prefix.includes('png') ? 'image/png' : 'image/jpeg', 'Cache-Control': 'private, no-store' }); return res.end(Buffer.from(data, 'base64')) }
   }
 }

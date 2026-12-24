@@ -1,9 +1,43 @@
 import {summarize} from './statistics.js';
 
+// 管理端角标数据源注册表：inTotal=true 计入左侧「管理工作台」红点总数；后续接入新页面只需改配置或追加来源。
+const ADMIN_BADGE_SOURCES = Object.freeze([
+  {key: 'certifications', inTotal: true, count: db => db.prepare("SELECT COUNT(*) n FROM certifications WHERE status='pending'").get().n},
+  {key: 'products', inTotal: true, count: db => db.prepare("SELECT COUNT(*) n FROM products WHERE status='pending'").get().n},
+  {key: 'reports', inTotal: true, count: db => db.prepare("SELECT COUNT(*) n FROM reports WHERE status='pending'").get().n},
+  {key: 'banExpired', inTotal: true, count: (db, t) => db.prepare("SELECT COUNT(*) n FROM users WHERE status='banned' AND banned_until>0 AND banned_until<=?").get(t).n},
+  {key: 'pausedOrders', inTotal: false, count: db => db.prepare("SELECT COUNT(*) n FROM orders WHERE paused=1 AND status IN ('pending','delivery','confirmation')").get().n},
+]);
+
 export function createAdminRoutes({db, now, auth, body, fail, text, tx, audit, notice, publicProduct}) {
+  const computeAdminBadges = () => {
+    const t = now();
+    const result = {total: 0};
+    for (const src of ADMIN_BADGE_SOURCES) {
+      const n = Number(src.count(db, t) || 0);
+      result[src.key] = n;
+      if (src.inTotal) result.total += n;
+    }
+    return result;
+  };
   return async function handleAdminRequest(req, url, send) {
     const path = url.pathname;
     const method = req.method;
+    if(path==='/api/badges'&&method==='GET'){
+      const u=auth(req);
+      const notifications=db.prepare('SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read_at IS NULL').get(u.id).n;
+      const messages=db.prepare('SELECT COUNT(*) n FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE (c.buyer_id=? OR c.seller_id=?) AND m.sender_id<>? AND m.read_at IS NULL').get(u.id,u.id,u.id).n;
+      const orders=u.role==='student'?db.prepare(`SELECT COUNT(*) n FROM orders WHERE paused=0 AND (
+        (status='pending' AND seller_id=?)
+        OR (status='delivery' AND cancel_status='pending' AND (buyer_id=? OR seller_id=?) AND cancel_by<>?)
+        OR (status='confirmation' AND ((buyer_id=? AND buyer_confirmed=0) OR (seller_id=? AND seller_confirmed=0)))
+      )`).get(u.id,u.id,u.id,u.id,u.id,u.id).n:0;
+      return send(200,{notifications,messages,orders,admin:u.role==='admin'?computeAdminBadges():null});
+    }
+    if(path==='/api/admin/badges'&&method==='GET'){
+      auth(req,'admin');
+      return send(200,computeAdminBadges());
+    }
     if(path==='/api/admin/statistics'&&method==='GET'){
       auth(req,'admin');
       const period=url.searchParams.get('period') ?? 'day';

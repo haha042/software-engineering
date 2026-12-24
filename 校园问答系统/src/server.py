@@ -84,7 +84,7 @@ def auth_me():
         return jsonify({"authenticated": False, "user": None})
     conn = get_db()
     if user["role"] == "admin":
-        pending_tickets = conn.execute("SELECT COUNT(*) FROM tickets WHERE status != 'resolved'").fetchone()[0]
+        pending_tickets = conn.execute("SELECT COUNT(*) FROM tickets WHERE status = 'open'").fetchone()[0]
         unread_replies = 0
     else:
         pending_tickets = conn.execute(
@@ -931,17 +931,21 @@ def update_ticket(ticket_id: str):
         return jsonify({"error": "工单不存在"}), 404
 
     status = data.get("status", row["status"])
+    if status == "resolved" and row["status"] != "resolved":
+        conn.close()
+        return jsonify({"error": "工单只能由提交问题的用户本人确认完成，管理员仅可回信并标记为处理中"}), 403
+
     agent_reply = data.get("agent_reply", row["agent_reply"])
     target_dept = data.get("target_dept", row["target_dept"])
     priority = data.get("priority", row["priority"])
     ts = now_iso()
 
     reply_changed = bool(agent_reply and agent_reply.strip() and agent_reply.strip() != (row["agent_reply"] or "").strip())
-    # If admin posts a new reply while status is still 'open', auto-advance to 'in_progress' unless explicitly set otherwise
+    # If admin posts a new reply while status is still 'open', auto-advance to 'in_progress' (awaiting user confirmation)
     if reply_changed and status == "open" and not data.get("keep_open"):
         status = "in_progress"
     status_changed = status != row["status"]
-    mark_unread = 1 if (reply_changed or (status_changed and status in ("in_progress", "resolved"))) else row["user_unread"]
+    mark_unread = 1 if (reply_changed or (status_changed and status == "in_progress")) else row["user_unread"]
 
     conn.execute(
         "UPDATE tickets SET status = ?, agent_reply = ?, target_dept = ?, priority = ?, user_unread = ?, updated_at = ? WHERE id = ?",
@@ -963,8 +967,6 @@ def update_ticket(ticket_id: str):
                 ts,
             ),
         )
-    if status == "resolved" and row["session_id"]:
-        conn.execute("UPDATE sessions SET status = 'closed', updated_at = ? WHERE id = ?", (ts, row["session_id"]))
 
     conn.commit()
     updated = dict(conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone())
@@ -975,14 +977,17 @@ def update_ticket(ticket_id: str):
 @app.route("/api/tickets/<ticket_id>/resolve", methods=["POST"])
 @login_required
 def resolve_ticket_by_owner(ticket_id: str):
-    """Allow the ticket owner (or admin) to confirm the issue is resolved/completed."""
+    """ONLY the submitting non-admin user account may mark a ticket as completed/resolved."""
     user = get_current_user()
+    if user["role"] == "admin":
+        return jsonify({"error": "管理员不可代为结单，工单只能由提交问题的用户账号确认完成"}), 403
+
     conn = get_db()
     row = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
     if not row:
         conn.close()
         return jsonify({"error": "工单不存在"}), 404
-    if row["user_id"] != user["id"] and user["role"] != "admin":
+    if row["user_id"] != user["id"]:
         conn.close()
         return jsonify({"error": "无权操作他人工单"}), 403
 

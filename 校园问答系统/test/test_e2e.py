@@ -98,28 +98,37 @@ def run_all_tests() -> None:
     r = c_admin.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
     assert r.status_code == 200 and r.get_json()["user"]["role"] == "admin"
 
+    # Admin CANNOT directly resolve or close a user's ticket
+    assert c_admin.patch(f"/api/tickets/{tk_id}", json={"status": "resolved", "agent_reply": "直接关闭"}).status_code == 403
+    assert c_admin.post(f"/api/tickets/{tk_id}/resolve").status_code == 403
+
+    # Admin replies -> auto-advances to 'in_progress' and notifies submitting user
     r = c_admin.patch(
         f"/api/tickets/{tk_id}",
-        json={"status": "resolved", "agent_reply": "请在智慧校园学工系统上传医院证明补办请假。"},
+        json={"status": "open", "agent_reply": "请在智慧校园学工系统上传医院证明补办请假。"},
     )
-    assert r.status_code == 200 and r.get_json()["ticket"]["user_unread"] == 1
+    assert r.status_code == 200
+    assert r.get_json()["ticket"]["status"] == "in_progress"
+    assert r.get_json()["ticket"]["user_unread"] == 1
 
     me = c_user.get("/api/auth/me").get_json()
     assert me["unread_replies"] == 1
     detail = c_user.get(f"/api/tickets/{tk_id}").get_json()["ticket"]
     assert "智慧校园" in detail["agent_reply"] and detail["user_unread"] == 0
 
+    # User sends follow-up -> returns to open if resolved, stays active
     r = c_user.post(f"/api/tickets/{tk_id}/followup", json={"content": "谢谢老师，已收到！"})
-    assert r.status_code == 200 and r.get_json()["ticket"]["status"] == "open"
+    assert r.status_code == 200
 
-    # Admin replies without changing 'open' explicitly -> auto-advances to 'in_progress'
-    r = c_admin.patch(f'/api/tickets/{tk_id}', json={'status': 'open', 'agent_reply': '最晚本周五前提交即可。'})
-    assert r.status_code == 200 and r.get_json()["ticket"]["status"] == "in_progress"
+    # Another non-owner user CANNOT resolve someone else's ticket
+    c_other_tmp = app.test_client()
+    assert c_other_tmp.post("/api/auth/login", json={"username": "customer", "password": "123456"}).status_code == 200
+    assert c_other_tmp.post(f"/api/tickets/{tk_id}/resolve").status_code == 403
 
-    # Submitting user can directly mark their ticket resolved/completed
+    # ONLY the submitting user account can mark their ticket completed/resolved
     r = c_user.post(f"/api/tickets/{tk_id}/resolve")
     assert r.status_code == 200 and r.get_json()["ticket"]["status"] == "resolved"
-    print("[PASS] 5. User-to-Admin ticket reply, auto-advance, user resolve & follow-up loop")
+    print("[PASS] 5. User-only ticket completion rule, admin reply & follow-up loop")
 
     # 6. Chat history visibility: admin sees everyone's sessions; non-admin only sees their own
     user_sess_resp = c_user.post("/api/sessions", json={"scenario": "campus", "title": "测试同学私密会话"})

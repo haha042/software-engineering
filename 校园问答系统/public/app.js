@@ -1244,8 +1244,8 @@ async function loadTickets() {
     .map((t) => {
       const stMap = {
         open: `<span class="badge badge-danger">待处理</span>`,
-        in_progress: `<span class="badge badge-warn">处理中</span>`,
-        resolved: `<span class="badge badge-success">已解决</span>`,
+        in_progress: `<span class="badge badge-warn">已回信·待确认</span>`,
+        resolved: `<span class="badge badge-success">已完成</span>`,
       };
       const unreadTag = !isAdmin && t.user_unread ? `<span class="unread-dot-badge">新回信</span>` : "";
       const hasReplyTag = !isAdmin && !t.user_unread && t.agent_reply ? `<span class="badge badge-success">已回信</span>` : "";
@@ -1278,7 +1278,7 @@ async function selectTicket(tid) {
   const t = data.ticket;
   const ctx = data.context_messages || [];
   const quickReplies = AGENT_QUICK_REPLIES[t.scenario] || AGENT_QUICK_REPLIES.campus;
-  const stLabel = { open: "待处理", in_progress: "处理中", resolved: "已解决" }[t.status] || t.status;
+  const stLabel = { open: "待处理", in_progress: "处理中（待用户确认）", resolved: "用户已确认完成" }[t.status] || t.status;
   const stCls = { open: "badge-danger", in_progress: "badge-warn", resolved: "badge-success" }[t.status] || "badge-neutral";
 
   // Refresh unread badge after user opens a ticket
@@ -1325,11 +1325,14 @@ async function selectTicket(tid) {
             提交用户：${escapeHtml(t.user_name)} ${t.contact ? `· 联系方式：${escapeHtml(t.contact)}` : ""} · 创建时间：${escapeHtml(t.created_at)}
           </div>
         </div>
-        <select id="agentTicketStatus" class="select-sm" style="width:126px" onchange="saveTicketUpdate('${t.id}')">
-          <option value="open" ${t.status === "open" ? "selected" : ""}>待处理</option>
-          <option value="in_progress" ${t.status === "in_progress" ? "selected" : ""}>处理中</option>
-          <option value="resolved" ${t.status === "resolved" ? "selected" : ""}>已解决/已完成</option>
-        </select>
+        ${
+          t.status === "resolved"
+            ? `<span class="badge badge-success" style="font-size:12.5px;padding:4px 12px">✓ 用户已确认完成</span>`
+            : `<select id="agentTicketStatus" class="select-sm" style="width:146px" onchange="saveTicketUpdate('${t.id}')">
+                <option value="open" ${t.status === "open" ? "selected" : ""}>待处理</option>
+                <option value="in_progress" ${t.status === "in_progress" ? "selected" : ""}>处理中（待用户确认）</option>
+              </select>`
+        }
       </div>
 
       <div>
@@ -1358,9 +1361,13 @@ async function selectTicket(tid) {
               : `<button class="btn btn-outline" onclick="promoteTicketToFaq('${t.id}')">✨ 一键沉淀为标准 FAQ</button>`
           }
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-outline" onclick="saveTicketUpdate('${t.id}', 'in_progress')">仅保存回信（处理中）</button>
-          <button class="btn btn-primary" onclick="saveTicketUpdate('${t.id}', 'resolved')">✓ 发送回信并标记已完成</button>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span style="font-size:12px;color:var(--text-muted)">工单仅由提交问题的用户本人确认「已完成」</span>
+          ${
+            t.status === "resolved"
+              ? `<button class="btn btn-outline" onclick="saveTicketUpdate('${t.id}', 'resolved')">更新补充说明</button>`
+              : `<button class="btn btn-primary" onclick="saveTicketUpdate('${t.id}', 'in_progress')">发送回信并通知用户确认</button>`
+          }
         </div>
       </div>
     `;

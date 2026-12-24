@@ -7,3 +7,6 @@ node_modules/
 !.env.example
 *.log
 业务系统/data/
+校园问答系统/data/
+__pycache__/
+*.pyc

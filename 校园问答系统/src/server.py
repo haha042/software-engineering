@@ -216,15 +216,27 @@ def list_sessions():
     scenario = request.args.get("scenario", "all")
     q = request.args.get("q", "").strip()
     conn = get_db()
-    sql = "SELECT * FROM sessions WHERE user_id = ?"
-    params = [user["id"]]
+    sql = """
+        SELECT s.*, COALESCE(u.display_name, s.user_name) AS owner_name, COALESCE(u.username, '') AS owner_username
+        FROM sessions s
+        LEFT JOIN users u ON s.user_id = u.id
+        WHERE 1=1
+    """
+    params = []
+    if user["role"] != "admin":
+        sql += " AND s.user_id = ?"
+        params.append(user["id"])
     if scenario in ("campus", "service"):
-        sql += " AND scenario = ?"
+        sql += " AND s.scenario = ?"
         params.append(scenario)
     if q:
-        sql += " AND title LIKE ?"
-        params.append(f"%{q}%")
-    sql += " ORDER BY updated_at DESC LIMIT 60"
+        if user["role"] == "admin":
+            sql += " AND (s.title LIKE ? OR s.user_name LIKE ? OR u.display_name LIKE ? OR u.username LIKE ?)"
+            params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
+        else:
+            sql += " AND s.title LIKE ?"
+            params.append(f"%{q}%")
+    sql += " ORDER BY s.updated_at DESC LIMIT 100"
     rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
     conn.close()
     return jsonify({"sessions": rows})

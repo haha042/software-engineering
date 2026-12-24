@@ -113,7 +113,23 @@ def run_all_tests() -> None:
     assert r.status_code == 200 and r.get_json()["ticket"]["status"] == "open"
     print("[PASS] 5. User-to-Admin ticket reply, unread notification & follow-up loop")
 
-    # 6. Admin DOCX upload, chunk inspection & recall test
+    # 6. Chat history visibility: admin sees everyone's sessions; non-admin only sees their own
+    user_sess_resp = c_user.post("/api/sessions", json={"scenario": "campus", "title": "测试同学私密会话"})
+    assert user_sess_resp.status_code == 201
+    stu_sid = user_sess_resp.get_json()["session"]["id"]
+
+    c_other = app.test_client()
+    assert c_other.post("/api/auth/login", json={"username": "customer", "password": "123456"}).status_code == 200
+    other_sids = [s["id"] for s in c_other.get("/api/sessions").get_json()["sessions"]]
+    assert stu_sid not in other_sids, "Non-admin must NOT see other users' sessions"
+    assert c_other.get(f"/api/sessions/{stu_sid}/messages").status_code == 403
+
+    admin_sids = [s["id"] for s in c_admin.get("/api/sessions").get_json()["sessions"]]
+    assert stu_sid in admin_sids, "Admin MUST see all users' sessions"
+    assert c_admin.get(f"/api/sessions/{stu_sid}/messages").status_code == 200
+    print("[PASS] 6. Chat history visibility (admin=all, others=own only)")
+
+    # 7. Admin DOCX upload, chunk inspection & recall test
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr(

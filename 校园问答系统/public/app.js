@@ -247,6 +247,12 @@ function applyRoleUI() {
     ? "及时处理所有用户提交的人工问题，保存回信后将自动提醒原用户账号查收"
     : "查看您提交的人工问题处理进度与管理员回信，支持随时补充追问";
 
+  // Role-specific search placeholder
+  const sessSearch = document.getElementById("sessionSearch");
+  if (sessSearch) {
+    sessSearch.placeholder = isAdmin ? "搜索全部用户会话或用户名..." : "搜索我的历史会话...";
+  }
+
   // Regular users see read-only answer mode badge; admins can toggle it
   const modeBtn = document.getElementById("answerModeToggleBtn");
   if (modeBtn) {
@@ -414,6 +420,7 @@ async function loadSessions() {
 
 function renderSessionList() {
   const list = document.getElementById("sessionList");
+  const isAdmin = STATE.user?.role === "admin";
   if (!STATE.sessions.length) {
     list.innerHTML = `<div class="empty-hint">暂无历史会话</div>`;
     return;
@@ -425,10 +432,14 @@ function renderSessionList() {
           ? `<span class="badge badge-campus">校园</span>`
           : `<span class="badge badge-service">客服</span>`;
       const stBadge = s.status === "transferred" ? `<span class="badge badge-warn">已转工单</span>` : "";
+      const ownerTag = isAdmin
+        ? `<div style="font-size:11px;color:var(--text-secondary);margin-top:3px">👤 ${escapeHtml(s.owner_name || s.user_name || "未知用户")}</div>`
+        : "";
       const active = s.id === STATE.currentSessionId ? "active" : "";
       return `
         <div class="session-card ${active}" onclick="selectSession('${s.id}')">
           <div class="session-card-title">${escapeHtml(s.title)}</div>
+          ${ownerTag}
           <div class="session-card-meta">
             ${scenBadge} ${stBadge}
             <span>${escapeHtml((s.updated_at || "").slice(5, 16))}</span>
